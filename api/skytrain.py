@@ -33,6 +33,19 @@ class handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
         self._send(*respond(q))
 
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        except ValueError:
+            return self._send(400, {"ok": False, "error": "bad_json", "message": "Body must be JSON"})
+        if not isinstance(data, dict):
+            data = {}
+        given = data.get("input") if isinstance(data.get("input"), dict) else data
+        params = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        params.update({k: v for k, v in given.items() if v is not None})
+        self._send(*respond(params))
+
     def do_OPTIONS(self):
         self._send(204, None)
 

@@ -54,8 +54,11 @@ class DevHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        if self._api_path() == "/api/transit":
+        path = self._api_path()
+        if path == "/api/transit":
             return TransitHandler.do_POST(self)
+        if path == "/api/skytrain":
+            return SkytrainHandler.do_POST(self)
         self.send_error(404)
 
     def do_OPTIONS(self):

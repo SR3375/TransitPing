@@ -1,4 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "outputDirectory": "web"
+  "outputDirectory": "web",
+  "functions": {
+    "api/*.py": {
+      "includeFiles": "data/**"
+    }
+  }
 }
