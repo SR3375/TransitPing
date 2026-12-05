@@ -23,6 +23,7 @@ from agent.config import load_env
 load_env()
 
 from agent import watcher  # noqa: E402
+from agent.tools.skytrain import get_network, get_station_departures  # noqa: E402
 from agent.tools.translink import get_departures  # noqa: E402
 
 GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
@@ -41,6 +42,7 @@ Rules you must keep:
 6. If anything is simulated, say plainly it is a SIMULATED disruption for the demo.
 7. If the feed is down or a stop/route is wrong, say so plainly. Don't fill gaps from memory.
 8. When the user has picked a ride, offer to watch it. When they say yes, call watch_trip with that trip_id and confirm what you're watching.
+9. For SkyTrain (Expo, Millennium, Canada Line) schedules or service alerts, call get_skytrain (omit station first to get all 54 station IDs and live per-line alerts; pass station ID for scheduled departures).
 Current local time: {now}."""
 
 _STOP = {"type": "string", "description": "5-digit TransLink stop number from the bus-stop sign, e.g. 60654. Only a number the user gave or a tool result showed."}
@@ -70,6 +72,14 @@ TOOLS = [
             "trip_id": {"type": "string", "description": "trip_id of the departure to watch, from get_departures."},
             "arrive_by": _ARRIVE, "ride_min": _RIDE, "walk_min": _WALK,
         }, "required": ["stop", "route", "trip_id"]}}},
+    {"type": "function", "function": {
+        "name": "get_skytrain",
+        "description": ("Get Metro Vancouver SkyTrain (Expo, Millennium, Canada Line) live GTFS-RT v3 "
+                        "service alerts or scheduled departures for a station ID."),
+        "parameters": {"type": "object", "properties": {
+            "station": {"type": "string", "description": "Optional SkyTrain station ID (e.g. 12034 Waterfront, 99917 Commercial-Broadway). Omit to list all stations and live line alerts."},
+            "n": {"type": "integer", "description": "Optional number of upcoming departures (default 8)."},
+        }}}},
 ]
 
 
@@ -97,7 +107,21 @@ def _watch_trip(ctx: dict, stop=None, route=None, trip_id=None, arrive_by=None,
                              arrive_by=arrive_by, ride_min=ride_min, walk_min=walk_min)
 
 
-IMPLS = {"get_departures": _get_departures, "watch_trip": _watch_trip}
+def _get_skytrain(ctx: dict, station=None, n=8, **_) -> dict:
+    st = (str(station).strip() if station is not None else "")
+    if not st:
+        net = get_network()
+        return {
+            "ok": net.get("ok", True),
+            "as_of_local": net.get("as_of_local"),
+            "alerts_source": net.get("alerts_source"),
+            "alerts": net.get("alerts"),
+            "stations": [{"id": s["id"], "name": s["name"], "lines": s["lines"]} for s in net.get("stations", [])],
+        }
+    return get_station_departures(st, n=max(1, min(20, int(n or 8))))
+
+
+IMPLS = {"get_departures": _get_departures, "watch_trip": _watch_trip, "get_skytrain": _get_skytrain}
 
 
 def _chat(messages: list) -> dict:
@@ -105,7 +129,7 @@ def _chat(messages: list) -> dict:
     if not key or not key.isascii() or " " in key:
         raise RuntimeError("AI_GATEWAY_API_KEY in .env is empty or not a key "
                            "(create one at vercel.com -> AI Gateway -> API Keys)")
-    body = {"model": os.environ.get("MODEL_PLAN") or "anthropic/claude-sonnet-5.5",
+    body = {"model": os.environ.get("MODEL_PLAN") or "google/gemini-2.5-flash",
             "messages": messages, "tools": TOOLS, "tool_choice": "auto",
             "temperature": 0.2, "max_tokens": 350}
     req = urllib.request.Request(GATEWAY_URL, data=json.dumps(body).encode("utf-8"), headers={
