@@ -136,7 +136,7 @@ def _llm_config() -> tuple[str, str, str]:
     custom = (os.environ.get("MODEL_PLAN") or "").strip()
     gemini = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if gemini:
-        model = custom if (custom and "/" not in custom) else "gemini-2.5-flash"
+        model = custom if (custom and "/" not in custom) else "gemini-3.5-flash-lite"
         return GEMINI_OPENAI_URL, gemini, model
     openai = (os.environ.get("OPENAI_API_KEY") or "").strip()
     if openai:
