@@ -26,8 +26,9 @@ Stdlib only, so the macOS system `python3` works.
 ```bash
 cp .env.example .env               # then fill in the keys
 python3 dev_server.py              # http://localhost:3000
-python3 -m agent.tools.translink 60654 R1
-python3 scripts/capture_cache.py 60654:R1
+python3 -m agent.tools.translink 60654        # every route at the stop
+python3 -m agent.tools.translink 60654 R1     # one route + plan
+python3 scripts/capture_cache.py 60654        # cache every route at the stop
 ```
 
 ## Agent: brain + Keiki + watcher
@@ -51,9 +52,14 @@ in total, so rehearse pushes sparingly.
 
 ## `/api/transit`
 
+`GET /api/transit?stop=60654` lists the next departures across **every route** at
+the stop, soonest first (route and destination on each trip). Add `&route=R1` for
+one route plus a computed plan.
+
 | Param | Meaning |
 |---|---|
-| `stop`, `route` | Required. 5-digit stop number (on the sign) and route short name |
+| `stop` | Required. 5-digit stop number (on the sign) |
+| `route` | Optional route short name. Without it: all routes at the stop, no plan (ask which route) |
 | `arrive_by`, `ride_min` | Plan an arrival: latest departure that still arrives 5+ min early |
 | `walk_min` | Minutes to walk to the stop (shifts "leave in") |
 | `not_before` | Earliest acceptable departure (for "too early" objections) |
@@ -63,7 +69,10 @@ in total, so rehearse pushes sparingly.
 Each trip has `time`, `in_min`, `live`, `label` (`live` / `scheduled` / `cached`),
 `delay_min` and `cancelled`; the response carries `as_of`, `source` and a
 ready-to-send `summary`. Wrong stops or routes answer `200` with `ok: false` and a
-message an agent can relay; only a missing `stop`/`route` returns `400`.
+message an agent can relay; only a missing `stop` returns `400`.
+
+Board URL options: `?stop=60654` (all routes), `&route=R1`, `&simulate=1`, and
+`&tel=+16045550123` for a QR code that texts the agent.
 
 ## Rules the code keeps
 

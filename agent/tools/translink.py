@@ -8,15 +8,17 @@ House rules (TransitPing-HANDOFF.md):
   * Every time carries a label - live / scheduled / cached - plus as_of.
   * If the feed fails, answer from data/cache/<stop>_<route>.json, labelled cached.
 
-Raw feed (checked by hand 2026-12-05):
-  GET https://getaway.translink.ca/api/gtfs/stop/{stop}/route/{route}/realtimeschedules?querySize=N
-  [{"sc": "60654", "sn": "King George Station @ Bay 1",
-    "sd": "2026-12-05T11:10:22.64",   # TransLink's local wall clock
-    "r": [{"rs": "R1", "dn": "Newton Exchange",
-           "t": [{"ti": "15507747", "dt": "11:12", "ut": 1796494349,
-                  "dl": -38, "rt": true, "cs": false, "ba": 1}]}]}]
-  ut = departure epoch, dl = delay (s), rt = live GPS prediction,
-  cs = cancelled, ba = bay. Unknown stop/route -> HTTP 200 with [].
+Feed (checked by hand 2026-12-05):
+  GET .../api/gtfs/stop/{stop}/routes
+      -> [{"rs": "R1", "dn": "Newton Exchange", ...}, ...]   (repeats; 404 = unknown stop)
+  GET .../api/gtfs/stop/{stop}/route/{route}/realtimeschedules?querySize=N
+      -> [{"sc": "60654", "sn": "King George Station @ Bay 1",
+           "sd": "2026-12-05T11:10:22.64",   # TransLink's local wall clock
+           "r": [{"rs": "R1", "dn": "Newton Exchange",
+                  "t": [{"ti": "15507747", "dt": "11:12", "ut": 1796494349,
+                         "dl": -38, "rt": true, "cs": false, "ba": 1}]}]}]
+      ut = departure epoch, dl = delay (s), rt = live GPS prediction,
+      cs = cancelled, ba = bay. A route that doesn't serve the stop -> [].
 """
 from __future__ import annotations
 
@@ -29,12 +31,14 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-FEED_URL = ("https://getaway.translink.ca/api/gtfs/stop/{stop}/route/{route}"
-            "/realtimeschedules?querySize={n}")
+API = "https://getaway.translink.ca/api/gtfs"
+FEED_URL = API + "/stop/{stop}/route/{route}/realtimeschedules?querySize={n}"
+ROUTES_URL = API + "/stop/{stop}/routes"
 FETCH_N = 25                 # plan over this many departures, show fewer
 BUFFER_MIN = 5               # aim to arrive at least this early
 CACHE_DIR = Path(__file__).resolve().parents[2] / "data" / "cache"
@@ -45,7 +49,11 @@ _CLOCK_RE = re.compile(r"^(\d{1,2})(?:[:.h](\d{2}))?\s*([ap])?\.?\s*m?\.?$", re.
 
 
 class FeedError(Exception):
-    """TransLink could not be reached or sent something unreadable."""
+    """TransLink could not be reached, or answered with an error status."""
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _flag(name: str, default: bool = False) -> bool:
@@ -120,48 +128,78 @@ def parse_clock(text, now: float, offset_min: int) -> Optional[dict]:
 _use_curl = False  # flips on after the first TLS failure, see _get_json
 
 
-def _get_json(url: str, headers: dict, timeout: float):
-    """GET + parse JSON. Falls back to the curl binary when Python's TLS is too old.
+def _headers() -> dict:
+    return {"Referer": os.environ.get("TRANSITLINK_REFERER") or "https://www.translink.ca/",
+            "User-Agent": "TransitPing/0.1", "Accept": "application/json"}
+
+
+def _timeout() -> float:
+    return float(os.environ.get("FEED_TIMEOUT_S") or 4)  # keep replies under 5 s
+
+
+def _get_json(url: str):
+    """GET + parse JSON. Raises FeedError (with .status for HTTP errors).
 
     macOS's built-in Python 3.9 ships LibreSSL 2.8 (no TLS 1.3) and TransLink
-    only accepts TLS 1.3. curl handles it. On Vercel (Python 3.12, OpenSSL 3)
-    the curl path never runs.
+    only accepts TLS 1.3, so after the first TLS failure we use the curl
+    binary instead. On Vercel (Python 3.12, OpenSSL 3) curl is never used.
     """
     global _use_curl
+    headers, timeout = _headers(), _timeout()
     if not _use_curl:
         req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise FeedError(f"TransLink answered HTTP {e.code}", status=e.code) from e
         except urllib.error.URLError as e:
             if not (isinstance(getattr(e, "reason", None), ssl.SSLError) and shutil.which("curl")):
-                raise
+                raise FeedError("TransLink unreachable (network error)") from e
             _use_curl = True
-    cmd = ["curl", "-sS", "--fail", "-m", str(timeout)]
+        except ValueError as e:
+            raise FeedError("TransLink sent unreadable JSON") from e
+        except OSError as e:  # socket timeout
+            raise FeedError("TransLink unreachable (timed out)") from e
+    cmd = ["curl", "-sS", "-m", str(timeout), "-w", "\n%{http_code}"]
     for k, v in headers.items():
         cmd += ["-H", f"{k}: {v}"]
-    out = subprocess.run(cmd + [url], capture_output=True, timeout=timeout + 1, check=True)
-    return json.loads(out.stdout.decode("utf-8"))
+    try:
+        out = subprocess.run(cmd + [url], capture_output=True, timeout=timeout + 1, check=True)
+    except subprocess.TimeoutExpired as e:
+        raise FeedError("TransLink unreachable (timed out)") from e
+    except subprocess.SubprocessError as e:  # DNS, refused, TLS
+        raise FeedError("TransLink unreachable (network error)") from e
+    body, _, code = out.stdout.decode("utf-8", "replace").rpartition("\n")
+    status = int(code) if code.strip().isdigit() else 0
+    if not 200 <= status < 300:
+        raise FeedError(f"TransLink answered HTTP {status}", status=status)
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise FeedError("TransLink sent unreadable JSON") from e
 
 
 def fetch_raw(stop: str, route: str, n: int = FETCH_N) -> list:
-    """Raw TransLink JSON. [] means no such stop/route (or service over for today)."""
-    headers = {
-        "Referer": os.environ.get("TRANSITLINK_REFERER") or "https://www.translink.ca/",
-        "User-Agent": "TransitPing/0.1",
-        "Accept": "application/json",
-    }
-    timeout = float(os.environ.get("FEED_TIMEOUT_S") or 4)  # keep replies under 5 s
-    try:
-        data = _get_json(FEED_URL.format(stop=stop, route=route, n=n), headers, timeout)
-    except urllib.error.HTTPError as e:
-        raise FeedError(f"TransLink answered HTTP {e.code}") from e
-    except (urllib.error.URLError, OSError, ValueError,
-            subprocess.SubprocessError) as e:  # timeout, DNS, TLS, bad JSON, curl failure
-        raise FeedError(f"TransLink unreachable ({type(e).__name__})") from e
+    """Raw departures. [] means the route doesn't serve the stop (or service is over)."""
+    data = _get_json(FEED_URL.format(stop=stop, route=route, n=n))
     if not isinstance(data, list):
         raise FeedError("TransLink sent an unexpected payload")
     return data
+
+
+def fetch_routes(stop: str) -> list:
+    """Route short names serving a stop, e.g. ['314', '321', 'R1']. [] = unknown stop."""
+    try:
+        data = _get_json(ROUTES_URL.format(stop=stop))
+    except FeedError as e:
+        if e.status == 404:
+            return []
+        raise
+    if not isinstance(data, list):
+        raise FeedError("TransLink sent an unexpected payload")
+    names = (str(r.get("rs")).strip().upper() for r in data if isinstance(r, dict) and r.get("rs"))
+    return list(dict.fromkeys(n for n in names if _ROUTE_RE.match(n)))
 
 
 def cache_path(stop: str, route: str) -> Path:
@@ -182,6 +220,10 @@ def load_cache(stop: str, route: str) -> Optional[dict]:
     except (OSError, ValueError):
         return None
     return data if isinstance(data.get("raw"), list) and data["raw"] else None
+
+
+def cached_routes(stop: str) -> list:
+    return sorted(p.stem.split("_", 1)[1] for p in CACHE_DIR.glob(f"{stop}_*.json"))
 
 
 # ── normalise ─────────────────────────────────────────────────────────────
@@ -239,6 +281,8 @@ def _option(t: dict, now: float, walk: int, ride: Optional[int],
         o["arrive_est"] = clock(arrive, offset)
         if by:
             o["spare_min"] = int((by["epoch"] - arrive) // 60)
+            if o["spare_min"] < 0:
+                o["late"] = True
     return o
 
 
@@ -286,6 +330,7 @@ def plan(result: dict, now: float, arrive_by=None, ride_min=None, walk_min=None,
                        "to walk there, or before the not_before time).")
         return out
 
+    on_time = []
     if by is None:
         pick = usable[0]
         out["note"] = "Next departure you can make."
@@ -304,10 +349,20 @@ def plan(result: dict, now: float, arrive_by=None, ride_min=None, walk_min=None,
             pick = usable[0]
             out["late"] = True
             out["note"] = "No departure arrives in time; this is the earliest one."
-    idx = usable.index(pick)
     out["recommended"] = _option(pick, now, walk, ride, by, offset)
-    if idx + 1 < len(usable):
-        out["backup"] = _option(usable[idx + 1], now, walk, ride, by, offset)
+
+    # Backup: another departure that is also on time - the next later one if it
+    # still makes it, else the latest earlier one. Only when nothing else is on
+    # time does the backup fall back to the next departure (marked late).
+    others = [t for t in on_time if t is not pick]
+    later = [t for t in others if t["epoch"] > pick["epoch"]]
+    earlier = [t for t in others if t["epoch"] < pick["epoch"]]
+    backup = later[0] if later else (earlier[-1] if earlier else None)
+    if backup is None:
+        idx = usable.index(pick)
+        backup = usable[idx + 1] if idx + 1 < len(usable) else None
+    if backup is not None:
+        out["backup"] = _option(backup, now, walk, ride, by, offset)
     if ride is not None:
         out["note"] += " arrive_est = departure + ride_min (an estimate, not a TransLink arrival time)."
     return out
@@ -319,21 +374,29 @@ def summarise(result: dict) -> str:
     if not result.get("ok"):
         return result.get("message", "No data.")
     trips = result["trips"]
-    dest = trips[0]["to"] if trips else ""
-    head = f"{result['route']}{' to ' + dest if dest else ''} at {result['stop_name']} (stop {result['stop']})"
+    multi = not result.get("route")
+    if multi:
+        head = f"Next departures at {result['stop_name'] or 'stop ' + result['stop']} (stop {result['stop']}), all routes"
+    else:
+        dest = trips[0]["to"] if trips else ""
+        head = f"{result['route']}{' to ' + dest if dest else ''} at {result['stop_name']} (stop {result['stop']})"
     bits = []
-    for t in trips[:3]:
+    for t in trips[:5 if multi else 3]:
+        who = f"{t['route']} to {t['to']} " if multi else ""
         if t["cancelled"]:
-            bits.append(f"{t['time']} CANCELLED" + (" (SIMULATED)" if t.get("simulated") else ""))
+            bits.append(f"{who}{t['time']} CANCELLED" + (" (SIMULATED)" if t.get("simulated") else ""))
         else:
             late = f", {t['delay_min']} min late" if t["delay_min"] > 0 else ""
-            bits.append(f"{t['time']} in {t['in_min']} min [{t['label']}{late}]")
+            bits.append(f"{who}{t['time']} in {t['in_min']} min [{t['label']}{late}]")
     body = "; ".join(bits) if bits else "no upcoming departures listed"
     if result["source"] == "cache":
         src = (f"Source: cached TransLink timetable captured {result['as_of_local']} "
                f"({result['age_min']} min old). Live feed unreachable, so nothing here is live.")
     else:
         src = f"Source: TransLink, as of {result['as_of_local']}."
+        if result.get("cached_routes"):
+            src += (f" Route(s) {', '.join(result['cached_routes'])} from a cached timetable "
+                    "(live feed unreachable for them).")
     text = f"{head}: {body}. {src}"
     p = result.get("plan") or {}
     rec = p.get("recommended")
@@ -367,21 +430,101 @@ def _fail(code: str, message: str) -> dict:
     return {"ok": False, "error": code, "message": message, "summary": message}
 
 
+# ── whole stop (no route given) ───────────────────────────────────────────
+def _route_result(stop: str, route: str, now: float, allow_cache: bool) -> Optional[dict]:
+    """One route at a stop, normalised; falls back to that route's cache. None = no data."""
+    try:
+        raw = fetch_raw(stop, route)
+        return normalise(raw, route, fetched_at=now, now=now) if raw else None
+    except FeedError as e:
+        cached = load_cache(stop, route) if allow_cache else None
+        if not cached:
+            return None
+        res = normalise(cached["raw"], route, fetched_at=float(cached["captured_at"]),
+                        now=now, cached=True)
+        res["fallback_reason"] = str(e)
+        return res
+
+
+def _stop_departures(stop: str, routes: list, n, now: float, allow_cache: bool,
+                     simulate: bool, planning: bool, feed_up: bool) -> dict:
+    """Every route at a stop, merged soonest first."""
+    with ThreadPoolExecutor(max_workers=min(8, len(routes))) as pool:
+        results = [r for r in pool.map(lambda rt: _route_result(stop, rt, now, allow_cache), routes) if r]
+    if not results:
+        if feed_up:
+            return _fail("no_departures", f"No upcoming departures listed at stop {stop} right now "
+                                          f"(routes here: {', '.join(routes)}).")
+        return _fail("feed_down", f"TransLink unreachable, and no cached copy for stop {stop}.")
+    live = [r for r in results if r["source"] == "translink"]
+    base = live[0] if live else max(results, key=lambda r: r["age_min"])
+    sources = {r["source"] for r in results}
+    merged = {
+        "ok": True,
+        "stop": stop,
+        "stop_name": next((r["stop_name"] for r in results if r["stop_name"]), ""),
+        "route": None,
+        "routes": [r["route"] for r in results],
+        "source": sources.pop() if len(sources) == 1 else "mixed",
+        "as_of": base["as_of"],
+        "as_of_local": base["as_of_local"],
+        "age_min": base["age_min"],
+        "utc_offset_min": base["utc_offset_min"],
+        "simulated": False,
+        "trips": sorted((t for r in results for t in r["trips"]), key=lambda t: t["epoch"]),
+    }
+    cached = [r["route"] for r in results if r["source"] == "cache"]
+    if cached and live:
+        merged["cached_routes"] = cached
+    if simulate:
+        _simulate(merged)
+    merged["plan"] = {
+        "recommended": None, "backup": None, "needs": "route" if planning else None,
+        "note": (f"Several routes stop here ({', '.join(merged['routes'])}); ask which one before planning."
+                 if planning else "Every route at this stop, soonest first. Ask which route before planning a trip."),
+    }
+    merged["trips"] = merged["trips"][:max(1, min(_int(n) or 8, 40))]
+    merged["summary"] = summarise(merged)
+    return merged
+
+
 # ── the one entry point ───────────────────────────────────────────────────
-def get_departures(stop, route, n: int = 6, *, arrive_by=None, ride_min=None,
+def get_departures(stop, route=None, n: int = 6, *, arrive_by=None, ride_min=None,
                    walk_min=None, not_before=None, exclude_trip=None,
                    simulate: bool = False, allow_cache: Optional[bool] = None,
                    now: Optional[float] = None) -> dict:
-    """Used by the API endpoint, the agent's tool loop and the watcher."""
+    """Used by the API endpoint, the agent's tool loop and the watcher.
+
+    With a route: that route's departures plus a computed plan.
+    Without one: every route at the stop, soonest first (plan says: ask which route).
+    """
     stop = str(stop or "").strip()
     route = str(route or "").strip().upper()
     if not _STOP_RE.match(stop):
         return _fail("bad_stop", f"Stop numbers are 5 digits, printed on the bus-stop sign (got {stop!r}).")
-    if not _ROUTE_RE.match(route):
+    if route and not _ROUTE_RE.match(route):
         return _fail("bad_route", f"Route should look like R1, 99 or 25 (got {route!r}).")
     now = time.time() if now is None else now
     if allow_cache is None:
         allow_cache = _flag("OFFLINE_FALLBACK", True)
+
+    if not route:
+        feed_up = True
+        try:
+            routes = fetch_routes(stop)
+        except FeedError as e:
+            feed_up = False
+            routes = cached_routes(stop) if allow_cache else []
+            if not routes:
+                return _fail("feed_down", f"{e}, and there is no cached copy for stop {stop}.")
+        if not routes:
+            return _fail("not_found", f"TransLink doesn't know stop {stop}. "
+                                      "Stop numbers are the 5 digits on the bus-stop sign.")
+        if len(routes) > 1:
+            planning = any(v not in (None, "") for v in (arrive_by, ride_min, not_before))
+            return _stop_departures(stop, routes, n, now, allow_cache, simulate, planning, feed_up)
+        route = routes[0]  # only one route here: plan it like a normal request
+
     try:
         raw = fetch_raw(stop, route)
         if not raw:
@@ -389,6 +532,8 @@ def get_departures(stop, route, n: int = 6, *, arrive_by=None, ride_min=None,
                                       "The stop number or route may be wrong, or service has ended for today.")
         result = normalise(raw, route, fetched_at=now, now=now)
     except FeedError as e:
+        if e.status == 404:
+            return _fail("not_found", f"TransLink doesn't know stop {stop} / route {route}.")
         cached = load_cache(stop, route) if allow_cache else None
         if not cached:
             return _fail("feed_down", f"{e}, and there is no cached copy for stop {stop} route {route}.")
@@ -404,8 +549,8 @@ def get_departures(stop, route, n: int = 6, *, arrive_by=None, ride_min=None,
     return result
 
 
-if __name__ == "__main__":  # python3 -m agent.tools.translink 60654 R1 [arrive_by ride_min]
+if __name__ == "__main__":  # python3 -m agent.tools.translink 60654 [R1 [arrive_by ride_min]]
     import sys
     a = sys.argv[1:] + [None] * 4
-    print(json.dumps(get_departures(a[0] or "60654", a[1] or "R1", arrive_by=a[2], ride_min=a[3]),
+    print(json.dumps(get_departures(a[0] or "60654", a[1], arrive_by=a[2], ride_min=a[3]),
                      indent=1, ensure_ascii=False))

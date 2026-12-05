@@ -1,0 +1,120 @@
+{
+ "stop": "60654",
+ "route": "329",
+ "captured_at": 1796496731,
+ "raw": [
+  {
+   "id": "12916",
+   "sc": "60654",
+   "sn": "King George Station @ Bay 1",
+   "la": 49.182375,
+   "lo": -122.845721,
+   "wc": 1,
+   "sd": "2026-12-05T11:52:12.3146604",
+   "lu": 1796496720,
+   "r": [
+    {
+     "ri": "6710",
+     "rs": "329",
+     "rl": "Surrey Central Station/Scottsdale",
+     "di": 1,
+     "dn": "Scottsdale",
+     "hs": "Scottsdale",
+     "rt": 3,
+     "t": [
+      {
+       "ti": "15486467",
+       "th": "329 Scottsdale",
+       "dt": "12:14",
+       "ut": 1796498077,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15486466",
+       "th": "329 Scottsdale",
+       "dt": "13:14",
+       "ut": 1796501677,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15486463",
+       "th": "329 Scottsdale",
+       "dt": "14:14",
+       "ut": 1796505284,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15486465",
+       "th": "329 Scottsdale",
+       "dt": "15:14",
+       "ut": 1796508884,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15486464",
+       "th": "329 Scottsdale",
+       "dt": "16:14",
+       "ut": 1796512484,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15486462",
+       "th": "329 Scottsdale",
+       "dt": "17:14",
+       "ut": 1796516084,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
