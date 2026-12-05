@@ -133,15 +133,18 @@ IMPLS = {"get_departures": _get_departures, "watch_trip": _watch_trip, "get_skyt
 
 
 def _llm_config() -> tuple[str, str, str]:
+    custom = (os.environ.get("MODEL_PLAN") or "").strip()
     gemini = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if gemini:
-        return GEMINI_OPENAI_URL, gemini, os.environ.get("MODEL_PLAN") or "gemini-2.5-flash"
+        model = custom if (custom and "/" not in custom) else "gemini-2.5-flash"
+        return GEMINI_OPENAI_URL, gemini, model
     openai = (os.environ.get("OPENAI_API_KEY") or "").strip()
     if openai:
-        return OPENAI_URL, openai, os.environ.get("MODEL_PLAN") or "gpt-4.1-mini"
+        model = custom if (custom and "/" not in custom) else "gpt-4.1-mini"
+        return OPENAI_URL, openai, model
     gw = (os.environ.get("AI_GATEWAY_API_KEY") or "").strip()
     if gw and gw.isascii() and " " not in gw:
-        return GATEWAY_URL, gw, os.environ.get("MODEL_PLAN") or "google/gemini-2.5-flash"
+        return GATEWAY_URL, gw, custom or "google/gemini-2.5-flash"
     raise RuntimeError("Set GEMINI_API_KEY, OPENAI_API_KEY, or AI_GATEWAY_API_KEY in .env")
 
 
