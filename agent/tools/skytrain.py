@@ -86,24 +86,38 @@ def build_schedule_from_zip(zip_bytes: bytes) -> dict:
         for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig")):
             stops[row["stop_id"]] = row
 
-    day_map: dict[str, str] = {}
+    cal_rows: dict[str, dict] = {}
     with zf.open("calendar.txt") as f:
         for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig")):
-            sid = row["service_id"]
-            if row.get("monday") == "1" and row.get("friday") == "1":
-                day_map[sid] = "wk"
-            elif row.get("saturday") == "1":
-                day_map[sid] = "sat"
-            elif row.get("sunday") == "1":
-                day_map[sid] = "sun"
+            cal_rows[row["service_id"]] = row
+
+    cal_dates_by_sid: dict[str, list[list[str]]] = defaultdict(list)
+    with zf.open("calendar_dates.txt") as f:
+        for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig")):
+            cal_dates_by_sid[row["service_id"]].append([row["date"], row["exception_type"]])
 
     trips: dict[str, tuple[str, str, str]] = {}
+    used_services: set[str] = set()
     with zf.open("trips.txt") as f:
         for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig")):
             line = ROUTE_ID_TO_LINE.get(row.get("route_id", ""))
-            dt = day_map.get(row.get("service_id", ""))
-            if line and dt:
-                trips[row["trip_id"]] = (line, dt, _clean_headsign(line, row.get("trip_headsign", "")))
+            sid = row.get("service_id", "")
+            if line and sid:
+                trips[row["trip_id"]] = (line, sid, _clean_headsign(line, row.get("trip_headsign", "")))
+                used_services.add(sid)
+
+    # Compact calendar metadata for only SkyTrain service_ids.
+    calendar_out: dict[str, dict] = {}
+    for sid in sorted(used_services):
+        c = cal_rows.get(sid)
+        if c:
+            days = [int(c.get(d) == "1") for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
+            calendar_out[sid] = {
+                "days": days,
+                "start": c.get("start_date", ""),
+                "end": c.get("end_date", ""),
+            }
+    cal_dates_out = {sid: cal_dates_by_sid[sid] for sid in sorted(used_services) if sid in cal_dates_by_sid}
 
     # Group stop_times by trip so we can skip the final arrival stop of each trip.
     trip_stops: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
@@ -126,18 +140,17 @@ def build_schedule_from_zip(zip_bytes: bytes) -> dict:
     sched: dict[str, dict[str, dict[str, set[int]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(set))
     )
-    # Track longest weekday sequence per (line, destination) for line topology.
+    # Track longest sequence per (line, destination) for line topology.
     longest_seq: dict[tuple[str, str], list[str]] = {}
 
     for tid, seq in trip_stops.items():
         seq.sort(key=lambda x: x[0])
-        line, dt, dest = trips[tid]
+        line, sid, dest = trips[tid]
         pids = [pid for _, pid, _ in seq]
 
-        if dt == "wk":
-            key = (line, dest)
-            if key not in longest_seq or len(pids) > len(longest_seq[key]):
-                longest_seq[key] = pids
+        key = (line, dest)
+        if key not in longest_seq or len(pids) > len(longest_seq[key]):
+            longest_seq[key] = pids
 
         for idx, (_, pid, mins) in enumerate(seq):
             if pid not in stations:
@@ -154,7 +167,7 @@ def build_schedule_from_zip(zip_bytes: bytes) -> dict:
             stations[pid]["lines"].add(line)
             # Only record boardable departures (skip final terminus arrival).
             if idx < len(seq) - 1:
-                sched[pid][dt][f"{line}|{dest}"].add(mins)
+                sched[pid][sid][f"{line}|{dest}"].add(mins)
 
     # Canonical branches for drawing the network map.
     def _pick(line: str, dest: str) -> list[str]:
@@ -199,6 +212,8 @@ def build_schedule_from_zip(zip_bytes: bytes) -> dict:
         "lines": SKYTRAIN_LINES,
         "branches": branches,
         "stations": station_out,
+        "calendar": calendar_out,
+        "calendar_dates": cal_dates_out,
         "sched": sched_out,
     }
 
@@ -304,13 +319,40 @@ def fetch_skytrain_alerts(api_key: Optional[str] = None, timeout: float = 8.0) -
     return by_line, "gtfs-rt-v3"
 
 
-def _day_type_for(dt: datetime) -> tuple[str, str]:
+def _active_services_for(dt: datetime, data: dict) -> tuple[list[str], str]:
+    """Return (active service_ids, human day label) honoring GTFS calendar + calendar_dates."""
+    ymd = dt.strftime("%Y%m%d")
     wd = dt.weekday()
+    cal = data.get("calendar") or {}
+    cal_dates = data.get("calendar_dates") or {}
+
+    active: set[str] = set()
+    for sid, info in cal.items():
+        if info["start"] <= ymd <= info["end"] and info["days"][wd]:
+            active.add(sid)
+    for sid, exc_list in cal_dates.items():
+        for d, etype in exc_list:
+            if d == ymd:
+                if etype == "1":
+                    active.add(sid)
+                elif etype == "2":
+                    active.discard(sid)
+
+    # Fallback if date is past the GTFS schedule end_date: match weekday/sat/sun by day-of-week.
+    if not active:
+        for sid, info in cal.items():
+            if info["days"][wd]:
+                active.add(sid)
+
     if wd == 5:
-        return "sat", "Saturday"
-    if wd == 6:
-        return "sun", "Sunday"
-    return "wk", "Weekday"
+        label = "Saturday"
+    elif wd == 6:
+        label = "Sunday"
+    elif "3" in active and "1" not in active:
+        label = "Holiday / Sunday"
+    else:
+        label = "Weekday"
+    return sorted(active), label
 
 
 def _fmt_gtfs_min(mins: int) -> str:
@@ -350,39 +392,42 @@ def get_station_departures(
 
     now_local = now or datetime.now(VANCOUVER_TZ)
     now_min = now_local.hour * 60 + now_local.minute
-    day_key, day_label = _day_type_for(now_local)
-    prev_day_key, _ = _day_type_for(now_local - timedelta(days=1))
-    next_day_key, _ = _day_type_for(now_local + timedelta(days=1))
+    today_sids, day_label = _active_services_for(now_local, data)
+    prev_sids, _ = _active_services_for(now_local - timedelta(days=1), data)
+    next_sids, _ = _active_services_for(now_local + timedelta(days=1), data)
 
     st_sched = data["sched"].get(sid, {})
     candidates: list[tuple[int, str, str, str]] = []  # (in_min, hh:mm, line, dest)
 
     # 1. Early-morning (00:00-02:30) check yesterday's post-midnight (24:xx / 25:xx) trips.
     if now_min < 180:
-        for key, mins_list in st_sched.get(prev_day_key, {}).items():
+        for svc in prev_sids:
+            for key, mins_list in st_sched.get(svc, {}).items():
+                line, dest = key.split("|", 1)
+                for m in mins_list:
+                    if m >= 1440:
+                        diff = (m - 1440) - now_min
+                        if 0 <= diff <= 180:
+                            candidates.append((diff, _fmt_gtfs_min(m), line, dest))
+
+    # 2. Today's upcoming departures across all active services (including calendar_dates exceptions).
+    for svc in today_sids:
+        for key, mins_list in st_sched.get(svc, {}).items():
             line, dest = key.split("|", 1)
             for m in mins_list:
-                if m >= 1440:
-                    diff = (m - 1440) - now_min
-                    if 0 <= diff <= 180:
-                        candidates.append((diff, _fmt_gtfs_min(m), line, dest))
-
-    # 2. Today's upcoming departures.
-    for key, mins_list in st_sched.get(day_key, {}).items():
-        line, dest = key.split("|", 1)
-        for m in mins_list:
-            diff = m - now_min
-            if diff >= 0:
-                candidates.append((diff, _fmt_gtfs_min(m), line, dest))
+                diff = m - now_min
+                if diff >= 0:
+                    candidates.append((diff, _fmt_gtfs_min(m), line, dest))
 
     # 3. Late-night wrap into tomorrow's first trains.
     if len(candidates) < n:
-        for key, mins_list in st_sched.get(next_day_key, {}).items():
-            line, dest = key.split("|", 1)
-            for m in mins_list[:4]:
-                diff = (m + 1440) - now_min
-                if diff >= 0:
-                    candidates.append((diff, _fmt_gtfs_min(m), line, dest))
+        for svc in next_sids:
+            for key, mins_list in st_sched.get(svc, {}).items():
+                line, dest = key.split("|", 1)
+                for m in mins_list[:4]:
+                    diff = (m + 1440) - now_min
+                    if diff >= 0:
+                        candidates.append((diff, _fmt_gtfs_min(m), line, dest))
 
     candidates.sort(key=lambda x: (x[0], x[2], x[3]))
     # Deduplicate identical (in_min, line, dest) entries.
