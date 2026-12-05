@@ -16,6 +16,7 @@ import csv
 import gzip
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -163,11 +165,17 @@ def _clean_headsign(hs: str) -> str:
 def build_index_from_zip(zip_bytes: bytes) -> dict:
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         stops_rows = csv.DictReader(io.TextIOWrapper(zf.open("stops.txt"), encoding="utf-8-sig"))
-        stops = {
-            r["stop_code"].strip(): [r["stop_id"].strip(), r["stop_name"].strip()]
-            for r in stops_rows
-            if (r.get("stop_code") or "").strip()
-        }
+        stops = {}
+        for r in stops_rows:
+            code = (r.get("stop_code") or "").strip()
+            if not code:
+                continue
+            entry = [r["stop_id"].strip(), r["stop_name"].strip()]
+            try:
+                entry.extend([round(float(r["stop_lat"]), 5), round(float(r["stop_lon"]), 5)])
+            except (KeyError, TypeError, ValueError):
+                pass
+            stops[code] = entry
         routes_rows = csv.DictReader(io.TextIOWrapper(zf.open("routes.txt"), encoding="utf-8-sig"))
         routes: dict[str, list[str]] = {}
         for r in routes_rows:
@@ -376,7 +384,7 @@ def fetch_gtfs_rt(stop_code: str, route_short: str, api_key: str,
     if not stop_info or not route_ids:
         return [], time.time(), []
 
-    stop_id, stop_name = stop_info
+    stop_id, stop_name = stop_info[0], stop_info[1]
     bay_m = _BAY_RE.search(stop_name)
     bay = int(bay_m.group(1)) if bay_m else None
 
@@ -453,6 +461,70 @@ def fetch_gtfs_rt_routes(stop_code: str, api_key: str, timeout: float = 8.0) -> 
         if hits_stop and route_id in rid_to_short:
             found.add(rid_to_short[route_id])
     return sorted(found)
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def geocode_metro_vancouver(query: str, timeout: float = 4.0) -> Optional[tuple[float, float, str]]:
+    """Geocode a street address or landmark in Metro Vancouver via OpenStreetMap Nominatim."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    params = urllib.parse.urlencode({
+        "q": q if ("bc" in q.lower() or "vancouver" in q.lower() or "surrey" in q.lower() or "burnaby" in q.lower() or "richmond" in q.lower()) else f"{q}, Metro Vancouver, BC, Canada",
+        "format": "json",
+        "limit": 1,
+        "viewbox": "-123.35,49.45,-122.40,49.00",
+        "bounded": 1,
+    })
+    req = urllib.request.Request(
+        f"https://nominatim.openstreetmap.org/search?{params}",
+        headers={"User-Agent": "TransitPing/1.0 (https://transitping.vercel.app)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            items = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(items, list) or not items:
+            return None
+        top = items[0]
+        return float(top["lat"]), float(top["lon"]), str(top.get("display_name") or q)
+    except Exception:
+        return None
+
+
+def find_nearby_stops(lat: float, lon: float, limit: int = 5, max_m: int = 1500) -> list[dict]:
+    """Return nearest 5-digit TransLink bus stops sorted by walking distance."""
+    idx = load_index()
+    scored = []
+    for code, info in idx["stops"].items():
+        if len(info) < 4 or not code.isdigit() or len(code) != 5:
+            continue
+        slat, slon = info[2], info[3]
+        # Fast bounding-box pre-filter (~2 km)
+        if abs(slat - lat) > 0.02 or abs(slon - lon) > 0.03:
+            continue
+        dist = _haversine_m(lat, lon, slat, slon)
+        if dist <= max_m:
+            scored.append((dist, code, info[1], slat, slon))
+    scored.sort(key=lambda x: x[0])
+    return [
+        {
+            "stop": code,
+            "name": name,
+            "distance_m": int(round(dist)),
+            "walk_min": max(1, int(round(dist / 80.0))),
+            "lat": slat,
+            "lon": slon,
+        }
+        for dist, code, name, slat, slon in scored[:max(1, min(limit, 10))]
+    ]
 
 
 if __name__ == "__main__":

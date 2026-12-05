@@ -12,8 +12,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -47,15 +49,73 @@ def _verify_signature(raw: bytes, sig_header: str, secret: str) -> bool:
     return hmac.compare_digest(expected, v1)
 
 
+_LL_RE = re.compile(r"(?:ll=|q=|geo:|center=)(-?\d+\.\d+)[,%2C]+(-?\d+\.\d+)", re.I)
+_ADR_RE = re.compile(r"^ADR[^:]*:(.*)$", re.I | re.M)
+
+
+def _parse_vcard(raw_text: str) -> str:
+    bits = []
+    m_ll = _LL_RE.search(raw_text)
+    if m_ll:
+        bits.append(f"lat={m_ll.group(1)}, lon={m_ll.group(2)}")
+    m_adr = _ADR_RE.search(raw_text)
+    if m_adr:
+        addr = ", ".join(p.strip() for p in m_adr.group(1).split(";") if p.strip())
+        if addr:
+            bits.append(f"address={addr}")
+    return f"[Shared location: {'; '.join(bits)}]" if bits else ""
+
+
+def _extract_msg_parts(m: dict) -> list[str]:
+    parts: list[str] = []
+    text = (m.get("text") or "").strip()
+    content = (m.get("content") or "").strip()
+    if text:
+        parts.append(text)
+    if content and content != text:
+        parts.append(content)
+    loc = m.get("location")
+    if isinstance(loc, dict):
+        lat = loc.get("latitude") if loc.get("latitude") is not None else loc.get("lat")
+        lon = loc.get("longitude") if loc.get("longitude") is not None else loc.get("lon")
+        bits = []
+        if lat is not None and lon is not None:
+            bits.append(f"lat={lat}, lon={lon}")
+        for k in ("name", "address"):
+            if loc.get(k):
+                bits.append(f"{k}={loc[k]}")
+        if bits:
+            parts.append(f"[Shared location: {'; '.join(bits)}]")
+    for att in m.get("attachments") or []:
+        if not isinstance(att, dict):
+            continue
+        for k in ("description", "extractedText", "caption", "title"):
+            val = (att.get(k) or "").strip()
+            if val and val not in parts:
+                parts.append(val)
+        fname = str(att.get("filename") or att.get("name") or "").lower()
+        mime = str(att.get("mimeType") or att.get("contentType") or "").lower()
+        url = str(att.get("url") or "").strip()
+        if url and (fname.endswith(".vcf") or "vcard" in mime or "location" in fname):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "TransitPing/1.0"})
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    raw_vcf = resp.read(32768).decode("utf-8", "replace")
+                parsed = _parse_vcard(raw_vcf)
+                if parsed:
+                    parts.append(parsed)
+            except Exception:
+                pass
+    return parts
+
+
 def _extract_text(turn: dict) -> str:
     msgs = turn.get("messages") or []
     parts = []
     for m in msgs:
         if not isinstance(m, dict) or m.get("silent"):
             continue
-        t = (m.get("text") or m.get("content") or "").strip()
-        if t:
-            parts.append(t)
+        parts.extend(_extract_msg_parts(m))
     return "\n".join(parts).strip()
 
 
@@ -71,7 +131,7 @@ def _seed_history(conv_id: str, turn: dict) -> None:
         role = item.get("role")
         if role not in ("user", "assistant"):
             continue
-        content = (item.get("content") or item.get("text") or "").strip()
+        content = "\n".join(_extract_msg_parts(item)).strip()
         if content:
             seeded.append({"role": role, "content": content})
     if seeded:

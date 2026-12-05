@@ -23,6 +23,7 @@ from agent.config import load_env
 load_env()
 
 from agent import watcher  # noqa: E402
+from agent.tools.gtfs_rt import find_nearby_stops, geocode_metro_vancouver
 from agent.tools.skytrain import get_network, get_station_departures  # noqa: E402
 from agent.tools.translink import get_departures  # noqa: E402
 
@@ -45,6 +46,7 @@ Rules you must keep:
 7. If the feed is down or a stop/route is wrong, say so plainly. Don't fill gaps from memory.
 8. When the user has picked a ride, offer to watch it. When they say yes, call watch_trip with that trip_id and confirm what you're watching.
 9. For SkyTrain (Expo, Millennium, Canada Line) schedules or service alerts, call get_skytrain (omit station first to get all 54 station IDs and live per-line alerts; pass station ID for scheduled departures).
+10. When the user shares a location (lat/lon, Apple Maps pin, street address, or landmark) or asks for the nearest bus stop, call find_nearby_stops first, then IMMEDIATELY call get_departures for the closest stop (if it has no upcoming departures, try the next closest stop). Start your reply with the closest stop (stop number, name, walking distance/minutes) followed by its upcoming departures within 45 min.
 Current local time: {now}."""
 
 _STOP = {"type": "string", "description": "5-digit TransLink stop number from the bus-stop sign, e.g. 60654. Only a number the user gave or a tool result showed."}
@@ -81,6 +83,16 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "station": {"type": "string", "description": "Optional SkyTrain station ID (e.g. 12034 Waterfront, 99917 Commercial-Broadway). Omit to list all stations and live line alerts."},
             "n": {"type": "integer", "description": "Optional number of upcoming departures (default 8)."},
+        }}}},
+    {"type": "function", "function": {
+        "name": "find_nearby_stops",
+        "description": ("Find the nearest TransLink 5-digit bus stops to a shared GPS location (lat/lon) "
+                        "or Metro Vancouver street address / landmark (query)."),
+        "parameters": {"type": "object", "properties": {
+            "lat": {"type": "number", "description": "Latitude, e.g. 49.2842"},
+            "lon": {"type": "number", "description": "Longitude, e.g. -123.1094"},
+            "query": {"type": "string", "description": "Street address or landmark in Metro Vancouver if lat/lon not provided, e.g. '322 Water St, Vancouver'"},
+            "limit": {"type": "integer", "description": "Number of nearest stops to return (default 5)."},
         }}}},
 ]
 
@@ -136,7 +148,30 @@ def _get_skytrain(ctx: dict, station=None, n=8, **_) -> dict:
     return get_station_departures(st, n=max(1, min(20, int(n or 8))))
 
 
-IMPLS = {"get_departures": _get_departures, "watch_trip": _watch_trip, "get_skytrain": _get_skytrain}
+def _find_nearby_stops(ctx: dict, lat=None, lon=None, query=None, limit=5, **_) -> dict:
+    resolved = None
+    if lat is None or lon is None:
+        if not query:
+            return {"ok": False, "message": "Provide lat/lon coordinates or a Metro Vancouver address/landmark."}
+        geo = geocode_metro_vancouver(str(query))
+        if not geo:
+            return {"ok": False, "message": f"Could not locate {query!r} in Metro Vancouver."}
+        lat, lon, resolved = geo
+    stops = find_nearby_stops(float(lat), float(lon), limit=max(1, min(10, int(limit or 5))))
+    if not stops:
+        return {"ok": False, "message": "No TransLink bus stops found within 1.5 km of that location."}
+    out = {"ok": True, "lat": round(float(lat), 5), "lon": round(float(lon), 5), "stops": stops}
+    if resolved:
+        out["resolved_address"] = resolved
+    return out
+
+
+IMPLS = {
+    "get_departures": _get_departures,
+    "watch_trip": _watch_trip,
+    "get_skytrain": _get_skytrain,
+    "find_nearby_stops": _find_nearby_stops,
+}
 
 
 def _llm_config() -> tuple[str, str, str]:
