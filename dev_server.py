@@ -22,6 +22,7 @@ load_env()
 
 from api.transit import handler as TransitHandler  # noqa: E402
 from api.skytrain import handler as SkytrainHandler  # noqa: E402
+from api.mcp import handler as McpHandler  # noqa: E402
 
 
 class DevHandler(SimpleHTTPRequestHandler):
@@ -44,6 +45,8 @@ class DevHandler(SimpleHTTPRequestHandler):
             return TransitHandler.do_GET(self)
         if path == "/api/skytrain":
             return SkytrainHandler.do_GET(self)
+        if path == "/api/mcp":
+            return McpHandler.do_GET(self)
         if path == "/api/watchlog":  # board's watcher panel
             try:
                 with open(os.path.join(ROOT, "tmp", "watcher.log")) as f:
@@ -59,6 +62,8 @@ class DevHandler(SimpleHTTPRequestHandler):
             return TransitHandler.do_POST(self)
         if path == "/api/skytrain":
             return SkytrainHandler.do_POST(self)
+        if path == "/api/mcp":
+            return McpHandler.do_POST(self)
         self.send_error(404)
 
     def do_OPTIONS(self):

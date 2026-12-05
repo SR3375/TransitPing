@@ -1,0 +1,100 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "TransitPing TransLink API",
+    "version": "1.0.0",
+    "description": "Real-time Metro Vancouver TransLink GTFS-RT v3 bus departures, trip planning, and SkyTrain schedules and live service alerts."
+  },
+  "servers": [
+    {
+      "url": "https://transitping.vercel.app"
+    }
+  ],
+  "paths": {
+    "/api/transit": {
+      "get": {
+        "operationId": "get_departures",
+        "summary": "Get real-time TransLink bus departures and optional trip plan",
+        "parameters": [
+          {
+            "name": "stop",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "5-digit TransLink bus stop number, e.g. 60654"
+          },
+          {
+            "name": "route",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" },
+            "description": "Optional bus route short name, e.g. R1 or 99. Omit to see all routes at the stop."
+          },
+          {
+            "name": "arrive_by",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" },
+            "description": "Optional target arrival time in HH:MM"
+          },
+          {
+            "name": "ride_min",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer" },
+            "description": "Optional bus ride duration in minutes"
+          },
+          {
+            "name": "walk_min",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer" },
+            "description": "Optional walk time to stop in minutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Real-time departures and optional trip recommendation",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skytrain": {
+      "get": {
+        "operationId": "get_skytrain",
+        "summary": "Get SkyTrain live line alerts or scheduled station departures",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" },
+            "description": "Optional SkyTrain parent station ID (e.g. 12034 for Waterfront, 99917 for Commercial-Broadway). Omit to get all station IDs and live line alerts."
+          },
+          {
+            "name": "n",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer" },
+            "description": "Optional number of upcoming scheduled departures (default 12, max 30)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SkyTrain network alerts or station departures",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
