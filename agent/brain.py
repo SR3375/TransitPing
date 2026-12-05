@@ -27,6 +27,8 @@ from agent.tools.skytrain import get_network, get_station_departures  # noqa: E4
 from agent.tools.translink import get_departures  # noqa: E402
 
 GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
+GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 MAX_STEPS = 6
 HISTORY_MESSAGES = 12  # user/assistant messages kept per conversation
 
@@ -130,21 +132,31 @@ def _get_skytrain(ctx: dict, station=None, n=8, **_) -> dict:
 IMPLS = {"get_departures": _get_departures, "watch_trip": _watch_trip, "get_skytrain": _get_skytrain}
 
 
+def _llm_config() -> tuple[str, str, str]:
+    gemini = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if gemini:
+        return GEMINI_OPENAI_URL, gemini, os.environ.get("MODEL_PLAN") or "gemini-2.5-flash"
+    openai = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    if openai:
+        return OPENAI_URL, openai, os.environ.get("MODEL_PLAN") or "gpt-4.1-mini"
+    gw = (os.environ.get("AI_GATEWAY_API_KEY") or "").strip()
+    if gw and gw.isascii() and " " not in gw:
+        return GATEWAY_URL, gw, os.environ.get("MODEL_PLAN") or "google/gemini-2.5-flash"
+    raise RuntimeError("Set GEMINI_API_KEY, OPENAI_API_KEY, or AI_GATEWAY_API_KEY in .env")
+
+
 def _chat(messages: list) -> dict:
-    key = (os.environ.get("AI_GATEWAY_API_KEY") or "").strip()
-    if not key or not key.isascii() or " " in key:
-        raise RuntimeError("AI_GATEWAY_API_KEY in .env is empty or not a key "
-                           "(create one at vercel.com -> AI Gateway -> API Keys)")
-    body = {"model": os.environ.get("MODEL_PLAN") or "google/gemini-2.5-flash",
+    url, key, model = _llm_config()
+    body = {"model": model,
             "messages": messages, "tools": TOOLS, "tool_choice": "auto",
             "temperature": 0.2, "max_tokens": 350}
-    req = urllib.request.Request(GATEWAY_URL, data=json.dumps(body).encode("utf-8"), headers={
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={
         "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"AI Gateway HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}") from e
+        raise RuntimeError(f"LLM HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}") from e
     return data["choices"][0]["message"]
 
 
