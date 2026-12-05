@@ -78,6 +78,34 @@ def _seed_history(conv_id: str, turn: dict) -> None:
         brain._histories[conv_id] = seeded
 
 
+def _read_body(req_handler: BaseHTTPRequestHandler) -> bytes:
+    cl = req_handler.headers.get("Content-Length")
+    if cl is not None and str(cl).strip().isdigit():
+        n = int(str(cl).strip())
+        if n > 0:
+            return req_handler.rfile.read(n)
+    te = (req_handler.headers.get("Transfer-Encoding") or "").lower()
+    if "chunked" in te:
+        first = req_handler.rfile.readline()
+        if not first:
+            return b"{}"
+        try:
+            size = int(first.strip().split(b";", 1)[0], 16)
+        except ValueError:
+            # Vercel's shim may already de-chunk rfile while leaving the header intact
+            return first + (req_handler.rfile.read() or b"")
+        chunks = []
+        while size > 0:
+            chunks.append(req_handler.rfile.read(size))
+            req_handler.rfile.read(2)
+            line = req_handler.rfile.readline()
+            if not line:
+                break
+            size = int(line.strip().split(b";", 1)[0], 16)
+        return b"".join(chunks) or b"{}"
+    return req_handler.rfile.read() or b"{}"
+
+
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = parse_qs(urlparse(self.path).query)
@@ -88,8 +116,7 @@ class handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         t0 = time.monotonic()
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b"{}"
+        raw = _read_body(self)
 
         secret = (os.environ.get("KEIKI_SIGNING_SECRET") or "").strip()
         if secret and not _verify_signature(raw, self.headers.get("Keiki-Signature") or "", secret):
