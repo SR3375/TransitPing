@@ -13,7 +13,9 @@ import hmac
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -21,6 +23,14 @@ if ROOT not in sys.path:
 
 from agent import brain  # noqa: E402
 from channels import keiki  # noqa: E402
+
+_RECENT: list[dict] = []
+
+
+def _record(entry: dict) -> None:
+    _RECENT.append({"t": round(time.time(), 1), **entry})
+    if len(_RECENT) > 10:
+        del _RECENT[:-10]
 
 
 def _verify_signature(raw: bytes, sig_header: str, secret: str) -> bool:
@@ -70,30 +80,40 @@ def _seed_history(conv_id: str, turn: dict) -> None:
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self._send(200, {"ok": True, "service": "transitping-keiki-push"})
+        q = parse_qs(urlparse(self.path).query)
+        out = {"ok": True, "service": "transitping-keiki-push"}
+        if q.get("debug"):
+            out["recent"] = _RECENT
+        self._send(200, out)
 
     def do_POST(self):
+        t0 = time.monotonic()
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
 
         secret = (os.environ.get("KEIKI_SIGNING_SECRET") or "").strip()
         if secret and not _verify_signature(raw, self.headers.get("Keiki-Signature") or "", secret):
+            _record({"status": 401, "error": "invalid_signature"})
             return self._send(401, {"ok": False, "error": "invalid_signature"})
 
         try:
             turn = json.loads(raw or b"{}")
         except ValueError:
+            _record({"status": 400, "error": "bad_json"})
             return self._send(400, {"ok": False, "error": "bad_json"})
         if not isinstance(turn, dict):
             return self._send(400, {"ok": False, "error": "bad_payload"})
 
-        # Ignore non-turn events (e.g. cancellations) cleanly
-        if not turn.get("keiki") and not turn.get("turnUrl"):
-            return self._send(200, {"ok": True, "ignored": True})
-
+        ev_type = turn.get("type") or turn.get("event")
+        keys = sorted(turn.keys())[:15]
         tok = (self.headers.get("Keiki-Turn-Token") or "").strip()
         if tok and not turn.get("turnToken"):
             turn["turnToken"] = tok
+
+        # Ignore non-turn events (e.g. cancellations / arrivals without turnUrl) cleanly
+        if not turn.get("keiki") and not turn.get("turnUrl"):
+            _record({"status": 200, "ignored": True, "type": ev_type, "keys": keys, "has_tok": bool(tok)})
+            return self._send(200, {"ok": True, "ignored": True})
 
         text = _extract_text(turn)
         if not text:
@@ -101,6 +121,7 @@ class handler(BaseHTTPRequestHandler):
                 keiki.complete(turn)
             except Exception:
                 pass
+            _record({"status": 200, "empty": True, "type": ev_type, "keys": keys, "has_tok": bool(tok)})
             return self._send(200, {"ok": True, "empty": True})
 
         conv_id = str(turn.get("conversationId") or turn.get("turnId") or "keiki")
@@ -110,13 +131,16 @@ class handler(BaseHTTPRequestHandler):
             reply_text = brain.handle(text, conversation_id=conv_id)
             keiki.reply(turn, reply_text)
             keiki.complete(turn)
+            _record({"status": 200, "type": ev_type, "ms": int((time.monotonic() - t0) * 1000), "has_tok": bool(tok)})
             return self._send(200, {"ok": True})
         except Exception as e:
+            err = str(e)[:300]
             try:
-                keiki.complete(turn, error=str(e))
+                keiki.complete(turn, error=err)
             except Exception:
                 pass
-            return self._send(500, {"ok": False, "error": str(e)[:300]})
+            _record({"status": 500, "type": ev_type, "keys": keys, "has_tok": bool(tok), "error": err})
+            return self._send(500, {"ok": False, "error": err})
 
     def do_OPTIONS(self):
         self._send(204, None)
