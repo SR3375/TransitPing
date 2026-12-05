@@ -29,6 +29,11 @@ class DevHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=os.path.join(ROOT, "web"), **kwargs)
 
+    def end_headers(self):
+        if not any(h.lower().startswith(b"cache-control:") for h in getattr(self, "_headers_buffer", [])):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def _is_api(self) -> bool:
         return urlparse(self.path).path.rstrip("/") == "/api/transit"
 

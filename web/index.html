@@ -178,7 +178,8 @@ function render(d) {
   }
   last = d;
   fetchedAt = Date.now();
-  const multi = !d.route;
+  const routeVal = (d.route && String(d.route).toLowerCase() !== 'null') ? String(d.route) : '';
+  const multi = !routeVal;
   if (d.simulated) banner('sim', 'SIMULATED disruption for the demo, not real TransLink data.');
   else if (d.source === 'cache') banner('cache', `Live feed unreachable. Showing the cached timetable captured at ${d.as_of_local}; nothing here is live.`);
   else if (d.source === 'mixed') banner('cache', `Live feed unreachable for route ${(d.cached_routes || []).join(', ')}; those rows are from a cached timetable.`);
@@ -186,16 +187,18 @@ function render(d) {
 
   $('stopName').textContent = `${d.stop_name || 'Stop ' + d.stop} · stop ${d.stop}`;
   const to = (d.trips[0] && d.trips[0].to) || '';
+  const routeList = (d.routes && d.routes.length) ? d.routes : [...new Set(d.trips.map((t) => t.route).filter(Boolean))];
   $('routeLine').textContent = multi
-    ? `All routes here: ${(d.routes || []).join(' · ')}`
-    : `Route ${d.route}${to ? ' → ' + to : ''}`;
+    ? (routeList.length ? `All routes here: ${routeList.join(' · ')}` : 'All routes')
+    : `Route ${routeVal}${to ? ' → ' + to : ''}`;
   $('rows').innerHTML = d.trips.map((t) => {
     const cls = t.simulated ? 'sim' : t.label;
     const word = t.simulated ? 'simulated' : t.label;
     let when = t.cancelled ? 'cancelled' : (t.in_min === 0 ? 'due now' : `in ${t.in_min} min`);
     if (!t.cancelled && t.live && t.delay_min > 0) when += ` · ${t.delay_min} min late`;
     if (!t.cancelled && t.live && t.delay_min < 0) when += ` · ${-t.delay_min} min early`;
-    const who = multi ? `<div><span class="rt">${esc(t.route)}</span><span class="dest">${esc(t.to)}</span></div>` : '';
+    const rt = t.route || routeVal;
+    const who = rt ? `<div><span class="rt">${esc(rt)}</span>${t.to ? `<span class="dest">${esc(t.to)}</span>` : ''}</div>` : '';
     return `<tr class="${t.cancelled ? 'cancelled' : ''}">
       <td class="time">${esc(t.time)}</td>
       <td class="in">${who}<div>${esc(when)}</div></td>
