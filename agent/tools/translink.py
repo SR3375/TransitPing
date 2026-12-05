@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -119,8 +120,53 @@ def _api_key() -> str:
     return key
 
 
+_GETAWAY = "https://getaway.translink.ca/api/gtfs"
+_GETAWAY_HDR = {"Referer": "https://www.translink.ca/", "Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+
+
+def _getaway_json(path: str, timeout: float = 4.0):
+    try:
+        req = urllib.request.Request(f"{_GETAWAY}{path}", headers=_GETAWAY_HDR)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _merge_scheduled(raw: list, stop: str, route: str, n: int) -> list:
+    """Supplement GTFS-RT v3 live trips with upcoming scheduled departures (10-45+ min out)."""
+    extra = _getaway_json(f"/stop/{stop}/route/{route}/realtimeschedules?querySize={max(n, 8)}")
+    if not isinstance(extra, list) or not extra:
+        return raw
+    if not raw:
+        return extra
+    base_stop = raw[0]
+    base_routes = base_stop.setdefault("r", [])
+    by_rs = {(r.get("rs") or "").lstrip("0").upper(): r for r in base_routes}
+    for item in extra:
+        for er in item.get("r") or []:
+            key = (er.get("rs") or route).lstrip("0").upper()
+            target = by_rs.get(key)
+            if target is None:
+                base_routes.append(er)
+                by_rs[key] = er
+                continue
+            seen = {str(t.get("ti") or "") for t in (target.get("t") or []) if t.get("ti")}
+            merged = list(target.get("t") or [])
+            for t in er.get("t") or []:
+                tid = str(t.get("ti") or "")
+                if tid and tid in seen:
+                    continue
+                if tid:
+                    seen.add(tid)
+                merged.append(t)
+            merged.sort(key=lambda t: int(t.get("ut") or 0))
+            target["t"] = merged
+    return raw
+
+
 def fetch_live(stop: str, route: str, n: int = FETCH_N) -> tuple[list, float, list[str]]:
-    """Fetch departures + active alerts from official TransLink GTFS-RT v3."""
+    """Fetch departures + active alerts from official TransLink GTFS-RT v3, supplemented with upcoming scheduled trips."""
     key = _api_key()
     if not key:
         raise FeedError("TRANSLINK_API_KEY is not set")
@@ -129,6 +175,7 @@ def fetch_live(stop: str, route: str, n: int = FETCH_N) -> tuple[list, float, li
         raw, feed_ts, alerts = fetch_gtfs_rt(stop, route, api_key=key, timeout=timeout)
     except GtfsError as e:
         raise FeedError(str(e)) from e
+    raw = _merge_scheduled(raw, stop, route, n or FETCH_N)
     if raw and n and n > 0:
         for r in raw[0].get("r") or []:
             r["t"] = (r.get("t") or [])[:n]
@@ -142,16 +189,22 @@ def fetch_raw(stop: str, route: str, n: int = FETCH_N) -> list:
 
 
 def fetch_routes(stop: str) -> list:
-    """Route short names serving a stop in GTFS-RT v3, e.g. ['314', '321', 'R1']."""
+    """Route short names serving a stop (GTFS-RT v3 + scheduled routes), e.g. ['314', '321', 'R1']."""
     key = _api_key()
     if not key:
         raise FeedError("TRANSLINK_API_KEY is not set")
     timeout = float(os.environ.get("FEED_TIMEOUT_S") or 8)
     try:
-        names = fetch_gtfs_rt_routes(stop, api_key=key, timeout=timeout)
+        names = set(fetch_gtfs_rt_routes(stop, api_key=key, timeout=timeout))
     except GtfsError as e:
         raise FeedError(str(e)) from e
-    return [n for n in names if _ROUTE_RE.match(n)]
+    extra = _getaway_json(f"/stop/{stop}/routes")
+    if isinstance(extra, list):
+        for r in extra:
+            rs = str(r.get("rs") or "").strip().lstrip("0") or str(r.get("rs") or "").strip()
+            if rs:
+                names.add(rs)
+    return sorted(n for n in names if _ROUTE_RE.match(n))
 
 
 def cache_path(stop: str, route: str) -> Path:
