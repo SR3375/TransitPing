@@ -21,6 +21,7 @@ from agent.config import load_env  # noqa: E402
 load_env()
 
 from api.transit import handler as TransitHandler  # noqa: E402
+from api.skytrain import handler as SkytrainHandler  # noqa: E402
 
 
 class DevHandler(SimpleHTTPRequestHandler):
@@ -34,13 +35,16 @@ class DevHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
-    def _is_api(self) -> bool:
-        return urlparse(self.path).path.rstrip("/") == "/api/transit"
+    def _api_path(self) -> str:
+        return urlparse(self.path).path.rstrip("/")
 
     def do_GET(self):
-        if self._is_api():
+        path = self._api_path()
+        if path == "/api/transit":
             return TransitHandler.do_GET(self)
-        if urlparse(self.path).path.rstrip("/") == "/api/watchlog":  # board's watcher panel
+        if path == "/api/skytrain":
+            return SkytrainHandler.do_GET(self)
+        if path == "/api/watchlog":  # board's watcher panel
             try:
                 with open(os.path.join(ROOT, "tmp", "watcher.log")) as f:
                     lines = f.read().splitlines()[-40:]
@@ -50,7 +54,7 @@ class DevHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        if self._is_api():
+        if self._api_path() == "/api/transit":
             return TransitHandler.do_POST(self)
         self.send_error(404)
 

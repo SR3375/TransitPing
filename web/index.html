@@ -8,6 +8,7 @@
 :root {
   --bg: #0f1115; --panel: #171a21; --ink: #e8eaf0; --muted: #8b93a7; --line: #262b36;
   --live: #22c55e; --sched: #94a3b8; --cached: #f59e0b; --sim: #ef4444; --accent: #60a5fa;
+  --expo: #0060a9; --mill: #ffcd00; --canada: #009ac8;
 }
 @media (prefers-color-scheme: light) {
   :root { --bg: #f6f7f9; --panel: #ffffff; --ink: #111827; --muted: #6b7280; --line: #e5e7eb;
@@ -16,16 +17,25 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
        font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-main { max-width: 820px; margin: 0 auto; padding: 24px 16px 48px; }
+main { max-width: 820px; margin: 0 auto; padding: 24px 16px 48px; transition: max-width .15s ease; }
+main.wide { max-width: 1040px; }
 header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
 h1 { font-size: 24px; margin: 0; letter-spacing: -0.01em; }
 h1 span { color: var(--accent); }
 .tag { color: var(--muted); font-size: 14px; }
-form { display: flex; gap: 8px; margin: 16px 0 4px; flex-wrap: wrap; }
-input { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
-        padding: 8px 10px; font: inherit; width: 140px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 16px 0 4px; flex-wrap: wrap; }
+form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input, select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+        padding: 8px 10px; font: inherit; }
+input { width: 140px; }
 button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 16px;
          font: inherit; font-weight: 600; cursor: pointer; }
+.mode-btn { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); color: var(--ink);
+            border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 14px; font-weight: 650; }
+.mode-btn:hover { border-color: var(--accent); color: var(--accent); }
+.mode-btn.active { background: var(--expo); border-color: var(--expo); color: #fff; }
+.mode-dots { display: inline-flex; gap: 3px; }
+.mode-dots i { display: inline-block; width: 7px; height: 7px; border-radius: 999px; }
 .grid { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: start; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-top: 12px; }
 .grid .card { margin-top: 0; }
@@ -38,6 +48,7 @@ td.in { color: var(--muted); }
 td.badge-cell { text-align: right; }
 .rt { display: inline-block; min-width: 38px; text-align: center; font-weight: 700; font-size: 13px;
       color: var(--accent); border: 1.5px solid currentColor; border-radius: 6px; padding: 0 5px; margin-right: 6px; }
+.rt-solid { display: inline-block; font-weight: 700; font-size: 12px; border-radius: 6px; padding: 1px 8px; margin-right: 7px; }
 .dest { color: var(--ink); }
 .badge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .05em; padding: 2px 9px;
          border-radius: 999px; border: 1.5px solid currentColor; text-transform: uppercase; }
@@ -58,55 +69,132 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
 #qr { background: #fff; padding: 8px; border-radius: 8px; margin: 8px 0; width: max-content; }
 #log { font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap;
        max-height: 240px; overflow: auto; color: var(--muted); margin-top: 6px; }
-@media (max-width: 600px) {
+
+/* SkyTrain interactive map & alerts */
+[hidden] { display: none !important; }
+.sky-lines { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+.line-pill { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+             background: var(--panel); border: 1.5px solid var(--line); border-radius: 10px;
+             padding: 10px 12px; cursor: pointer; text-align: left; color: var(--ink); width: 100%; }
+.line-pill:hover { border-color: var(--accent); }
+.line-pill.active { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
+.line-name { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+.line-dot { width: 12px; height: 12px; border-radius: 999px; flex: none; }
+.alert-chip { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.alert-chip.ok { background: color-mix(in srgb, var(--live) 14%, transparent); color: var(--live); }
+.alert-chip.warn { background: color-mix(in srgb, var(--cached) 16%, transparent); color: var(--cached); }
+.line-alert-box { margin-top: 10px; background: var(--panel); border: 1px solid var(--line);
+                  border-radius: 10px; padding: 12px 14px; }
+.line-alert-box ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink); }
+.line-alert-box li { margin: 5px 0; }
+.map-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.map-wrap { overflow-x: auto; border-radius: 10px; background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+            border: 1px solid var(--line); padding: 6px; }
+#skySvg { width: 100%; min-width: 720px; height: auto; display: block; user-select: none; }
+.st-node { cursor: pointer; }
+.st-node .st-dot { transition: r .12s ease, stroke-width .12s ease; }
+.st-node:hover .st-dot { stroke-width: 3.5; }
+.st-node.selected .st-ring { opacity: 1; }
+.st-ring { opacity: 0; fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.st-label { font-size: 10.5px; fill: var(--ink); font-weight: 500; pointer-events: none; }
+.st-node.transfer .st-label { font-weight: 700; }
+.st-node.selected .st-label { fill: var(--accent); font-weight: 800; }
+.st-node.dimmed { opacity: 0.25; }
+.track.dimmed { opacity: 0.18; }
+.sky-st-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sky-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+
+@media (max-width: 700px) {
   .grid { grid-template-columns: 1fr; }
+  .sky-lines { grid-template-columns: 1fr; }
   td.time { font-size: 20px; width: 66px; }
   .badge { font-size: 10px; padding: 1px 6px; letter-spacing: .03em; }
 }
 </style>
 </head>
 <body>
-<main>
+<main id="main">
   <header>
     <h1>Transit<span>Ping</span></h1>
     <div class="tag">Who knows right now? Real-time TransLink, every time labelled.</div>
   </header>
 
-  <form id="f">
-    <input id="stop" inputmode="numeric" placeholder="Stop #" aria-label="Stop number">
-    <input id="route" placeholder="Route (optional)" aria-label="Route, optional">
-    <button>Show</button>
-  </form>
-
-  <div id="banner" class="banner" role="status"></div>
-
-  <div class="grid" style="margin-top:12px">
-    <section class="card">
-      <div class="stop" id="stopName">Loading…</div>
-      <div class="sub" id="routeLine"></div>
-      <table><tbody id="rows"></tbody></table>
-      <div class="alerts" id="alerts" hidden></div>
-      <div class="src" id="src"></div>
-    </section>
-    <aside class="card" id="qrCard" hidden>
-      <div class="sub">Text the agent</div>
-      <div id="qr"></div>
-      <div class="sub" id="qrText"></div>
-    </aside>
+  <div class="topbar">
+    <form id="f">
+      <input id="stop" inputmode="numeric" placeholder="Stop #" aria-label="Stop number">
+      <input id="route" placeholder="Route (optional)" aria-label="Route, optional">
+      <button type="submit">Show</button>
+    </form>
+    <button type="button" id="skyToggle" class="mode-btn" aria-pressed="false">
+      <span class="mode-dots"><i style="background:var(--expo)"></i><i style="background:var(--mill)"></i><i style="background:var(--canada)"></i></span>
+      <span id="skyToggleLabel">SkyTrain Map</span>
+    </button>
   </div>
 
-  <section class="card" id="logCard" hidden>
-    <div class="sub">Watcher log</div>
-    <div id="log"></div>
-  </section>
+  <!-- BUS VIEW -->
+  <div id="busView">
+    <div id="banner" class="banner" role="status"></div>
+
+    <div class="grid" style="margin-top:12px">
+      <section class="card">
+        <div class="stop" id="stopName">Loading…</div>
+        <div class="sub" id="routeLine"></div>
+        <table><tbody id="rows"></tbody></table>
+        <div class="alerts" id="alerts" hidden></div>
+        <div class="src" id="src"></div>
+      </section>
+      <aside class="card" id="qrCard" hidden>
+        <div class="sub">Text the agent</div>
+        <div id="qr"></div>
+        <div class="sub" id="qrText"></div>
+      </aside>
+    </div>
+
+    <section class="card" id="logCard" hidden>
+      <div class="sub">Watcher log</div>
+      <div id="log"></div>
+    </section>
+  </div>
+
+  <!-- SKYTRAIN INTERACTIVE MAP VIEW -->
+  <div id="skyView" hidden>
+    <div class="sky-lines" id="skyLineBar"></div>
+    <div class="line-alert-box" id="skyLineAlerts" hidden></div>
+
+    <section class="card">
+      <div class="map-head">
+        <div>
+          <div class="stop" style="font-size:17px">SkyTrain Network Map</div>
+          <div class="sub">Click any station to inspect scheduled departures &amp; live line alerts.</div>
+        </div>
+        <select id="skySelect" aria-label="Jump to SkyTrain station">
+          <option value="">Jump to station…</option>
+        </select>
+      </div>
+      <div class="map-wrap">
+        <svg id="skySvg" viewBox="0 0 1020 540" role="img" aria-label="Interactive Vancouver SkyTrain map"></svg>
+      </div>
+    </section>
+
+    <section class="card" id="skyStationCard">
+      <div class="sky-st-head">
+        <div>
+          <div class="stop" id="skyStName">Select a SkyTrain station on the map</div>
+          <div class="sub" id="skyStSub">Expo Line · Millennium Line · Canada Line</div>
+        </div>
+        <div class="sky-pills" id="skyStPills"></div>
+      </div>
+      <table><tbody id="skyRows"></tbody></table>
+      <div class="alerts" id="skyStAlerts" hidden></div>
+      <div class="src" id="skySrc"></div>
+    </section>
+  </div>
 </main>
 
 <script>
-// URL options: ?stop=60654 (all routes) · &route=R1 · &simulate=1 (demo, labelled) · &tel=+1604... (QR)
-// No parameters at all shows stop 60654, route R1.
+// URL options: ?stop=60654 (all routes) · &route=R1 · &simulate=1 · &tel=+1604... · &view=skytrain&station=12034
 const qs = new URLSearchParams(location.search);
 
-// URLSearchParams reads '+' as a space, which would eat a phone number's country code.
 function rawParam(name) {
   const m = location.search.match(new RegExp('[?&]' + name + '=([^&]*)'));
   if (!m) return '';
@@ -118,6 +206,8 @@ const state = {
   route: (qs.get('route') ?? (qs.has('stop') ? '' : 'R1')).trim().toUpperCase(),
   simulate: qs.get('simulate') === '1',
   tel: rawParam('tel').trim(),
+  view: qs.get('view') === 'skytrain' ? 'skytrain' : 'bus',
+  station: (qs.get('station') || '').trim(),
 };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -125,14 +215,44 @@ let last = null, fetchedAt = 0;
 
 $('stop').value = state.stop;
 $('route').value = state.route;
+
+function syncUrl() {
+  const u = new URL(location.href);
+  if (state.view === 'skytrain') {
+    u.searchParams.set('view', 'skytrain');
+    if (state.station) u.searchParams.set('station', state.station); else u.searchParams.delete('station');
+  } else {
+    u.searchParams.delete('view');
+    u.searchParams.delete('station');
+    u.searchParams.set('stop', state.stop);
+    if (state.route) u.searchParams.set('route', state.route); else u.searchParams.delete('route');
+  }
+  history.replaceState(null, '', u);
+}
+
+function setView(v) {
+  state.view = v;
+  const isSky = v === 'skytrain';
+  $('busView').hidden = isSky;
+  $('skyView').hidden = !isSky;
+  $('main').classList.toggle('wide', isSky);
+  $('skyToggle').classList.toggle('active', isSky);
+  $('skyToggle').setAttribute('aria-pressed', String(isSky));
+  $('skyToggleLabel').textContent = isSky ? 'Bus Stops' : 'SkyTrain Map';
+  syncUrl();
+  if (isSky) initSkytrain();
+}
+
+$('skyToggle').addEventListener('click', () => {
+  setView(state.view === 'skytrain' ? 'bus' : 'skytrain');
+});
+
 $('f').addEventListener('submit', (e) => {
   e.preventDefault();
   state.stop = $('stop').value.trim();
   state.route = $('route').value.trim().toUpperCase();
-  const u = new URL(location.href);
-  u.searchParams.set('stop', state.stop);
-  if (state.route) u.searchParams.set('route', state.route); else u.searchParams.delete('route');
-  history.replaceState(null, '', u);
+  if (state.view !== 'bus') setView('bus');
+  syncUrl();
   load();
   drawQr();
 });
@@ -220,6 +340,337 @@ function tick() {
   $('src').innerHTML = `${src} · refreshed ${ago}s ago`;
 }
 
+// ==================== SKYTRAIN INTERACTIVE MAP ====================
+// Schematic layout for all 54 Metro Vancouver SkyTrain stations: [x, y, labelDx, labelDy, anchor, angle]
+const SKY_POS = {
+  // Canada Line (vertical spine x=190)
+  '12034': [190, 56, -12, -10, 'end', 0],     // Waterfront
+  '99915': [190, 90, -12, 4, 'end', 0],       // Vancouver City Centre
+  '99914': [190, 124, -12, 4, 'end', 0],      // Yaletown-Roundhouse
+  '99913': [190, 158, -12, 4, 'end', 0],      // Olympic Village
+  '99912': [190, 192, -12, 4, 'end', 0],      // Broadway-City Hall
+  '99911': [190, 226, -12, 4, 'end', 0],      // King Edward
+  '99910': [190, 260, -12, 4, 'end', 0],      // Oakridge-41st Avenue
+  '99909': [190, 294, -12, 4, 'end', 0],      // Langara-49th Avenue
+  '99908': [190, 328, -12, 4, 'end', 0],      // Marine Drive
+  '99907': [190, 368, 12, 4, 'start', 0],     // Bridgeport
+  '99959': [190, 404, 12, 4, 'start', 0],     // Capstan
+  '99906': [190, 438, 12, 4, 'start', 0],     // Aberdeen
+  '99905': [190, 472, 12, 4, 'start', 0],     // Lansdowne
+  '99904': [190, 506, 12, 4, 'start', 0],     // Richmond-Brighouse
+  '99903': [144, 396, 0, 18, 'middle', 0],    // Templeton
+  '99902': [94, 396, 0, -12, 'middle', 0],    // Sea Island Centre
+  '99901': [44, 396, 0, 18, 'middle', 0],     // YVR-Airport
+
+  // Expo Line downtown -> Commercial-Broadway
+  '99933': [222, 74, 8, -10, 'start', -28],   // Burrard
+  '99934': [252, 92, 8, -10, 'start', -28],   // Granville
+  '99935': [282, 110, 8, -10, 'start', -28],  // Stadium-Chinatown
+  '99936': [312, 128, 8, -10, 'start', -28],  // Main Street-Science World
+
+  // Millennium Line (horizontal spine y=148 + Evergreen NE curve)
+  '99916': [286, 148, -6, -12, 'end', 0],     // VCC-Clark
+  '99917': [342, 148, -10, 20, 'end', 0],     // Commercial-Broadway
+  '99918': [386, 148, 4, -12, 'start', -35],  // Renfrew
+  '99919': [426, 148, 4, -12, 'start', -35],  // Rupert
+  '99920': [466, 148, 4, -12, 'start', -35],  // Gilmore
+  '99921': [506, 148, 4, -12, 'start', -35],  // Brentwood Town Centre
+  '99922': [546, 148, 4, -12, 'start', -35],  // Holdom
+  '99923': [586, 148, 4, -12, 'start', -35],  // Sperling-Burnaby Lake
+  '99924': [628, 148, 4, -12, 'start', -35],  // Lake City Way
+  '99925': [678, 148, 2, -14, 'start', -38],  // Production Way-University
+  '99926': [736, 148, -10, 22, 'end', 0],     // Lougheed Town Centre
+  '99927': [776, 118, 10, 10, 'start', 0],    // Burquitlam
+  '99928': [816, 88, 0, -12, 'middle', 0],    // Moody Centre
+  '99929': [862, 88, 6, -12, 'start', 0],     // Inlet Centre
+  '99930': [900, 118, 10, 4, 'start', 0],     // Coquitlam Central
+  '99931': [900, 156, 10, 4, 'start', 0],     // Lincoln
+  '99932': [900, 194, 10, 4, 'start', 0],     // Lafarge Lake-Douglas
+
+  // Expo Line southeast -> Columbia -> King George / Production Way
+  '99937': [374, 186, -10, 6, 'end', 0],      // Nanaimo
+  '99938': [402, 214, -10, 6, 'end', 0],      // 29th Avenue
+  '99939': [430, 242, -10, 6, 'end', 0],      // Joyce-Collingwood
+  '99940': [458, 270, -10, 6, 'end', 0],      // Patterson
+  '99941': [486, 298, -10, 6, 'end', 0],      // Metrotown
+  '99942': [514, 326, -10, 6, 'end', 0],      // Royal Oak
+  '99943': [550, 344, 0, 18, 'end', -25],     // Edmonds
+  '99944': [594, 344, 0, 18, 'end', -25],     // 22nd Street
+  '99945': [638, 344, 0, 18, 'end', -25],     // New Westminster
+  '99946': [684, 344, -12, -10, 'end', 0],    // Columbia
+  '99947': [716, 288, 12, 4, 'start', 0],     // Sapperton
+  '99948': [736, 232, 12, 4, 'start', 0],     // Braid
+  '99949': [734, 386, 12, 4, 'start', 0],     // Scott Road
+  '99950': [774, 422, 12, 4, 'start', 0],     // Gateway
+  '99951': [814, 458, 12, 4, 'start', 0],     // Surrey Central
+  '99952': [854, 494, 12, 4, 'start', 0],     // King George
+};
+
+let skyNet = null;
+let skyActiveLine = null; // null = all lines, or 'expo'|'millennium'|'canada'
+let skyLastStation = null;
+
+async function initSkytrain() {
+  if (!skyNet) {
+    try {
+      const r = await fetch('/api/skytrain', { cache: 'no-store' });
+      skyNet = await r.json();
+      if (!skyNet.ok) return;
+      renderSkyLineBar();
+      populateSkySelect();
+      drawSkyMap();
+      const initial = state.station && skyNet.stations[state.station] ? state.station : '12034';
+      selectSkyStation(initial);
+    } catch (e) {
+      $('skyStName').textContent = 'Cannot reach /api/skytrain';
+      $('skyStSub').textContent = e.message;
+    }
+  } else {
+    refreshSkyAlerts();
+    if (state.station) selectSkyStation(state.station);
+  }
+}
+
+async function refreshSkyAlerts() {
+  try {
+    const r = await fetch('/api/skytrain', { cache: 'no-store' });
+    const d = await r.json();
+    if (d.ok) {
+      skyNet.alerts = d.alerts;
+      skyNet.alerts_source = d.alerts_source;
+      skyNet.as_of_local = d.as_of_local;
+      renderSkyLineBar();
+      renderSkyLineAlerts();
+    }
+  } catch (_) {}
+}
+
+function renderSkyLineBar() {
+  const order = ['expo', 'millennium', 'canada'];
+  $('skyLineBar').innerHTML = order.map((lid) => {
+    const lm = skyNet.lines[lid];
+    const list = (skyNet.alerts && skyNet.alerts[lid]) || [];
+    const chip = list.length
+      ? `<span class="alert-chip warn">${list.length} alert${list.length > 1 ? 's' : ''}</span>`
+      : `<span class="alert-chip ok">Normal</span>`;
+    const active = skyActiveLine === lid ? ' active' : '';
+    return `<button type="button" class="line-pill${active}" data-line="${lid}">
+      <span class="line-name"><span class="line-dot" style="background:${lm.color}"></span>${esc(lm.name)}</span>
+      ${chip}
+    </button>`;
+  }).join('');
+
+  $('skyLineBar').querySelectorAll('.line-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const lid = btn.dataset.line;
+      skyActiveLine = skyActiveLine === lid ? null : lid;
+      renderSkyLineBar();
+      renderSkyLineAlerts();
+      updateMapHighlight();
+    });
+  });
+}
+
+function renderSkyLineAlerts() {
+  const box = $('skyLineAlerts');
+  if (!skyActiveLine || !skyNet) {
+    box.hidden = true;
+    return;
+  }
+  const lm = skyNet.lines[skyActiveLine];
+  const list = (skyNet.alerts && skyNet.alerts[skyActiveLine]) || [];
+  const srcNote = skyNet.alerts_source === 'gtfs-rt-v3'
+    ? `Live GTFS-RT v3 alerts · as of ${esc(skyNet.as_of_local)}`
+    : 'Live alerts unavailable (configure TRANSLINK_API_KEY)';
+  box.hidden = false;
+  box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <div><span class="rt-solid" style="background:${lm.color};color:${lm.text_color}">${esc(lm.name)}</span>
+    <span class="sub">${srcNote}</span></div>
+    <button type="button" id="closeLineAlert" style="background:transparent;color:var(--muted);padding:2px 8px;font-size:13px">Show all lines</button>
+  </div>` + (list.length
+    ? `<ul>${list.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+    : `<div class="sub" style="margin-top:6px">No active TransLink service alerts for ${esc(lm.name)}.</div>`);
+  $('closeLineAlert').addEventListener('click', () => {
+    skyActiveLine = null;
+    renderSkyLineBar();
+    renderSkyLineAlerts();
+    updateMapHighlight();
+  });
+}
+
+function populateSkySelect() {
+  const sel = $('skySelect');
+  const sorted = Object.values(skyNet.stations).sort((a, b) => a.name.localeCompare(b.name));
+  sel.innerHTML = '<option value="">Jump to station…</option>' + sorted.map((st) => {
+    const ls = st.lines.map((l) => skyNet.lines[l].name.replace(' Line', '')).join('/');
+    return `<option value="${esc(st.id)}">${esc(st.name)} (${esc(ls)})</option>`;
+  }).join('');
+  sel.onchange = () => { if (sel.value) selectSkyStation(sel.value); };
+}
+
+function drawSkyMap() {
+  const svg = $('skySvg');
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+    return n;
+  };
+  svg.innerHTML = '';
+
+  // Helper to build polyline path from station ID list, with optional y-offset for parallel shared segments.
+  const drawBranch = (lineId, ids, dy = 0) => {
+    const pts = ids.map((id) => {
+      const p = SKY_POS[id];
+      return p ? `${p[0]},${p[1] + dy}` : null;
+    }).filter(Boolean).join(' ');
+    svg.appendChild(el('polyline', {
+      points: pts, fill: 'none', stroke: skyNet.lines[lineId].color,
+      'stroke-width': 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      class: 'track', 'data-line': lineId,
+    }));
+  };
+
+  // Draw Canada Line branches
+  drawBranch('canada', skyNet.branches.canada[0]);
+  drawBranch('canada', skyNet.branches.canada[1].slice(9)); // Bridgeport -> YVR-Airport
+
+  // Draw Expo Line branches
+  drawBranch('expo', skyNet.branches.expo[0]); // Waterfront -> King George
+  // Columbia -> Sapperton -> Braid -> Lougheed -> Production Way (offset Lougheed->ProdWay slightly so Millennium stays visible)
+  const prodBranch = skyNet.branches.expo[1];
+  const colIdx = prodBranch.indexOf('99946');
+  const prodSub = prodBranch.slice(colIdx); // Columbia, Sapperton, Braid, Lougheed, ProdWay
+  const prodPts = prodSub.map((id) => {
+    const p = SKY_POS[id];
+    const dy = (id === '99925' || id === '99926') ? 5 : 0;
+    return `${p[0]},${p[1] + dy}`;
+  }).join(' ');
+  svg.appendChild(el('polyline', {
+    points: prodPts, fill: 'none', stroke: skyNet.lines.expo.color,
+    'stroke-width': 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    class: 'track', 'data-line': 'expo',
+  }));
+
+  // Draw Millennium Line (slightly above Expo on shared Lougheed<->ProdWay segment)
+  const millPts = skyNet.branches.millennium[0].map((id) => {
+    const p = SKY_POS[id];
+    const dy = (id === '99925' || id === '99926') ? -2 : 0;
+    return `${p[0]},${p[1] + dy}`;
+  }).join(' ');
+  svg.appendChild(el('polyline', {
+    points: millPts, fill: 'none', stroke: skyNet.lines.millennium.color,
+    'stroke-width': 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    class: 'track', 'data-line': 'millennium',
+  }));
+
+  // Draw station nodes
+  for (const st of Object.values(skyNet.stations)) {
+    const pos = SKY_POS[st.id];
+    if (!pos) continue;
+    const [x, y, dx, dy, anchor, angle] = pos;
+    const g = el('g', {
+      class: 'st-node' + (st.transfer ? ' transfer' : ''),
+      'data-id': st.id,
+      'data-lines': st.lines.join(','),
+      tabindex: '0',
+      role: 'button',
+      'aria-label': `${st.name} Station`,
+    });
+    // Invisible generous hit area
+    g.appendChild(el('circle', { cx: x, cy: y, r: 13, fill: 'transparent' }));
+    // Selected outer ring
+    g.appendChild(el('circle', { cx: x, cy: y, r: st.transfer ? 11 : 9, class: 'st-ring' }));
+    // Station dot
+    const primaryColor = skyNet.lines[st.lines[0]].color;
+    g.appendChild(el('circle', {
+      cx: x, cy: y,
+      r: st.transfer ? 6.5 : 4.5,
+      fill: '#ffffff',
+      stroke: st.transfer ? '#111827' : primaryColor,
+      'stroke-width': st.transfer ? 2.8 : 2.5,
+      class: 'st-dot',
+    }));
+    // Label
+    const lbl = el('text', {
+      x: x + dx, y: y + dy, 'text-anchor': anchor, class: 'st-label',
+      transform: angle ? `rotate(${angle} ${x + dx} ${y + dy})` : '',
+    });
+    lbl.textContent = st.name;
+    g.appendChild(lbl);
+    g.addEventListener('click', () => selectSkyStation(st.id));
+    g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectSkyStation(st.id); } });
+    svg.appendChild(g);
+  }
+  updateMapHighlight();
+}
+
+function updateMapHighlight() {
+  const svg = $('skySvg');
+  svg.querySelectorAll('.track').forEach((t) => {
+    t.classList.toggle('dimmed', Boolean(skyActiveLine && t.dataset.line !== skyActiveLine));
+  });
+  svg.querySelectorAll('.st-node').forEach((n) => {
+    const lines = (n.dataset.lines || '').split(',');
+    n.classList.toggle('dimmed', Boolean(skyActiveLine && !lines.includes(skyActiveLine)));
+    n.classList.toggle('selected', n.dataset.id === state.station);
+  });
+}
+
+async function selectSkyStation(stationId) {
+  state.station = stationId;
+  $('skySelect').value = stationId;
+  syncUrl();
+  updateMapHighlight();
+  const st = skyNet && skyNet.stations[stationId];
+  $('skyStName').textContent = st ? `${st.name} Station` : 'Loading…';
+  $('skyStSub').textContent = 'Loading scheduled departures…';
+  try {
+    const r = await fetch('/api/skytrain?station=' + encodeURIComponent(stationId) + '&n=12', { cache: 'no-store' });
+    const d = await r.json();
+    renderSkyStation(d);
+  } catch (e) {
+    $('skyStSub').textContent = 'Cannot reach /api/skytrain (' + e.message + ')';
+  }
+}
+
+function renderSkyStation(d) {
+  if (!d.ok) {
+    $('skyStName').textContent = 'Station unavailable';
+    $('skyStSub').textContent = d.message || '';
+    $('skyRows').innerHTML = '';
+    return;
+  }
+  skyLastStation = d;
+  const st = d.station;
+  $('skyStName').textContent = `${st.name} Station`;
+  $('skyStSub').textContent = `${d.day_type} timetable · static GTFS schedule + live GTFS-RT v3 alerts`;
+  $('skyStPills').innerHTML = st.lines.map((lid) => {
+    const lm = skyNet.lines[lid];
+    return `<span class="rt-solid" style="background:${lm.color};color:${lm.text_color};margin:0">${esc(lm.name)}</span>`;
+  }).join('');
+
+  $('skyRows').innerHTML = d.trips.map((t) => {
+    const when = t.in_min === 0 ? 'due now' : `in ${t.in_min} min`;
+    return `<tr>
+      <td class="time">${esc(t.time)}</td>
+      <td class="in">
+        <div><span class="rt-solid" style="background:${t.color};color:${t.text_color}">${esc(t.line_name.replace(' Line', ''))}</span><span class="dest">To ${esc(t.to)}</span></div>
+        <div>${esc(when)}</div>
+      </td>
+      <td class="badge-cell"><span class="badge b-scheduled">scheduled</span></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="3" class="sub">No upcoming trains listed.</td></tr>';
+
+  const al = Array.isArray(d.alerts) ? d.alerts : [];
+  $('skyStAlerts').hidden = !al.length;
+  $('skyStAlerts').innerHTML = al.length
+    ? '<b>Live TransLink alerts:</b><ul style="margin:6px 0 0;padding-left:18px">' + al.slice(0, 6).map((a) => `<li><b>${esc(a.line_name)}:</b> ${esc(a.text)}</li>`).join('') + '</ul>'
+    : '';
+  const alertSrc = d.alerts_source === 'gtfs-rt-v3' ? 'Live alerts: <b>TransLink GTFS-RT v3</b>' : 'Live alerts unavailable';
+  $('skySrc').innerHTML = `Schedule: <b>TransLink static GTFS</b> · ${alertSrc} · as of ${esc(d.as_of_local)}`;
+}
+
 // QR to text the agent: only when ?tel= is given (keep the '+': write it as + or %2B).
 function drawQr() {
   if (!state.tel) return;
@@ -255,8 +706,19 @@ async function loadLog() {
   } catch (_) { clearInterval(logTimer); }
 }
 
-load();
-setInterval(load, 30000);
+if (state.view === 'skytrain') {
+  setView('skytrain');
+} else {
+  load();
+}
+setInterval(() => {
+  if (state.view === 'skytrain') {
+    refreshSkyAlerts();
+    if (state.station) selectSkyStation(state.station);
+  } else {
+    load();
+  }
+}, 30000);
 setInterval(tick, 1000);
 drawQr();
 loadLog();
