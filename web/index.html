@@ -268,18 +268,6 @@ button.chip:active { transform: translateY(1px); }
 .log-row.idle { display: block; color: var(--muted); }
 
 /* ---------- SkyTrain ---------- */
-.select-wrap {
-  display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-radius: 16px;
-  background: rgba(255, 255, 255, .07); border: 1px solid var(--line-2); box-shadow: var(--shadow); transition: border-color .2s, box-shadow .2s;
-}
-.select-wrap span { font: 650 10px/1 var(--font); letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
-.select-wrap:focus-within { border-color: rgba(125, 211, 252, .5); box-shadow: var(--shadow), 0 0 0 4px rgba(125, 211, 252, .12); }
-.select-wrap select {
-  -webkit-appearance: none; appearance: none; min-width: 270px; padding: 2px 26px 2px 0; border: 0; outline: 0; cursor: pointer;
-  color: var(--ink); font: 600 15px/1.3 var(--font);
-  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 8l5 5 5-5' fill='none' stroke='%238b93a5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right center / 14px;
-}
-.select-wrap select option { background: #1a2540; color: var(--ink); }
 .sky-lines { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 26px; }
 .line-pill {
   --lc: var(--accent); position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -348,8 +336,6 @@ button.chip:active { transform: translateY(1px); }
   .fld { flex: 1 1 0; min-width: 0; padding: 6px 12px; }
   .fld input { width: 100%; }
   .go { padding: 0 16px; }
-  .select-wrap { width: 100%; }
-  .select-wrap select { min-width: 0; width: 100%; }
   .card { padding: 18px; }
   .hero { padding: 22px 20px 20px; }
   .hero-eta .num { font-size: 66px; }
@@ -469,9 +455,6 @@ button.chip:active { transform: translateY(1px); }
         <h1 class="title">SkyTrain network</h1>
         <div class="meta"><span class="meta-txt">Tap any station for scheduled departures and live line alerts.</span></div>
       </div>
-      <label class="select-wrap"><span>Station</span>
-        <select id="skySelect" aria-label="Jump to SkyTrain station"><option value="">Choose a station…</option></select>
-      </label>
     </section>
 
     <div class="sky-lines" id="skyLineBar"></div>
@@ -823,7 +806,6 @@ async function initSkytrain() {
       }
       skyNet = d;
       renderSkyLineBar();
-      populateSkySelect();
       drawSkyMap();
       const initial = state.station && skyNet.stations[state.station] ? state.station : '12034';
       selectSkyStation(initial);
@@ -910,16 +892,6 @@ function renderSkyLineAlerts() {
     renderSkyLineAlerts();
     updateMapHighlight();
   });
-}
-
-function populateSkySelect() {
-  const sel = $('skySelect');
-  const sorted = Object.values(skyNet.stations).sort((a, b) => a.name.localeCompare(b.name));
-  sel.innerHTML = '<option value="">Choose a station…</option>' + sorted.map((st) => {
-    const ls = st.lines.map((l) => skyNet.lines[l].name.replace(' Line', '')).join('/');
-    return `<option value="${esc(st.id)}">${esc(st.name)} (${esc(ls)})</option>`;
-  }).join('');
-  sel.onchange = () => { if (sel.value) selectSkyStation(sel.value); };
 }
 
 function drawSkyMap() {
@@ -1026,7 +998,6 @@ function updateMapHighlight() {
 
 async function selectSkyStation(stationId) {
   state.station = stationId;
-  $('skySelect').value = stationId;
   syncUrl();
   updateMapHighlight();
   const st = skyNet && skyNet.stations[stationId];
