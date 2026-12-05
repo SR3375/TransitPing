@@ -166,11 +166,14 @@ def build_index_from_zip(zip_bytes: bytes) -> dict:
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         stops_rows = csv.DictReader(io.TextIOWrapper(zf.open("stops.txt"), encoding="utf-8-sig"))
         stops = {}
+        sid_to_code: dict[str, str] = {}
         for r in stops_rows:
             code = (r.get("stop_code") or "").strip()
             if not code:
                 continue
-            entry = [r["stop_id"].strip(), r["stop_name"].strip()]
+            sid = r["stop_id"].strip()
+            sid_to_code[sid] = code
+            entry = [sid, r["stop_name"].strip()]
             try:
                 entry.extend([round(float(r["stop_lat"]), 5), round(float(r["stop_lon"]), 5)])
             except (KeyError, TypeError, ValueError):
@@ -178,23 +181,51 @@ def build_index_from_zip(zip_bytes: bytes) -> dict:
             stops[code] = entry
         routes_rows = csv.DictReader(io.TextIOWrapper(zf.open("routes.txt"), encoding="utf-8-sig"))
         routes: dict[str, list[str]] = {}
+        rid_to_key: dict[str, str] = {}
         for r in routes_rows:
             short = (r.get("route_short_name") or "").strip().upper()
             if not short:
                 continue
             key = normalize_route_key(short)
-            routes.setdefault(key, []).append(r["route_id"].strip())
+            rid = r["route_id"].strip()
+            routes.setdefault(key, []).append(rid)
+            rid_to_key[rid] = key
         trips_rows = csv.DictReader(io.TextIOWrapper(zf.open("trips.txt"), encoding="utf-8-sig"))
         headsigns: dict[str, str] = {}
+        tid_to_rkey: dict[str, str] = {}
         for t in trips_rows:
-            k = f"{t['route_id'].strip()}:{(t.get('direction_id') or '0').strip()}"
+            rid = t["route_id"].strip()
+            tid = t["trip_id"].strip()
+            if rid in rid_to_key:
+                tid_to_rkey[tid] = rid_to_key[rid]
+            k = f"{rid}:{(t.get('direction_id') or '0').strip()}"
             if k not in headsigns and (t.get("trip_headsign") or "").strip():
                 headsigns[k] = _clean_headsign(t["trip_headsign"])
+        stop_routes_sets: dict[str, set[str]] = {}
+        if "stop_times.txt" in zf.namelist():
+            st_reader = csv.reader(io.TextIOWrapper(zf.open("stop_times.txt"), encoding="utf-8-sig"))
+            hdr = next(st_reader, None) or []
+            try:
+                ti_i = hdr.index("trip_id")
+                si_i = hdr.index("stop_id")
+                for row in st_reader:
+                    if len(row) <= max(ti_i, si_i):
+                        continue
+                    code = sid_to_code.get(row[si_i])
+                    if not code:
+                        continue
+                    rkey = tid_to_rkey.get(row[ti_i])
+                    if rkey:
+                        stop_routes_sets.setdefault(code, set()).add(rkey)
+            except ValueError:
+                pass
+        stop_routes = {c: sorted(rs) for c, rs in stop_routes_sets.items()}
     return {
         "built_at": int(time.time()),
         "stops": stops,
         "routes": routes,
         "headsigns": headsigns,
+        "stop_routes": stop_routes,
     }
 
 
@@ -527,7 +558,23 @@ def find_nearby_stops(lat: float, lon: float, limit: int = 5, max_m: int = 1500)
     ]
 
 
-_SEARCH_NOISE = {"bus", "buses", "stop", "stops", "the", "at", "in", "of", "for", "near", "translink", "time", "times"}
+_SEARCH_NOISE = {"bus", "buses", "stop", "stops", "the", "at", "in", "of", "for", "near", "translink", "time", "times", "and"}
+_ABBREV = {
+    "street": "st", "avenue": "ave", "road": "rd", "boulevard": "blvd",
+    "drive": "dr", "highway": "hwy", "stn": "station",
+    "west": "w", "east": "e", "north": "n", "south": "s",
+}
+
+
+def _tokenize_stop_query(q: str) -> tuple[list[str], list[str]]:
+    """Split query into tokens, separating letter-digit joins (e.g. bay2 -> bay, 2) and normalizing abbreviations."""
+    s = re.sub(r"([a-zA-Z])(\d)", r"\1 \2", q.lower())
+    s = re.sub(r"(\d)([a-zA-Z])", r"\1 \2", s)
+    raw = [t for t in re.findall(r"[a-z0-9]+", s) if t]
+    tokens = [_ABBREV.get(t, t) for t in raw if t not in _SEARCH_NOISE]
+    if not tokens:
+        tokens = [_ABBREV.get(t, t) for t in raw]
+    return raw, tokens
 
 
 def _match_route_in_rt(stop_ids: set[str], route: str, api_key: str, timeout: float = 5.0) -> set[str]:
@@ -579,45 +626,59 @@ def _match_route_in_rt(stop_ids: set[str], route: str, api_key: str, timeout: fl
 def search_stops(query: str, route: Optional[str] = None, limit: int = 8) -> list[dict]:
     """Bidirectional lookup between 5-digit TransLink stop numbers and stop names.
 
-    When `route` is supplied (e.g. query='Edmonds Station', route='106'), resolves which
-    specific bay(s) serve that route using live GTFS-RT v3 + TransLink route metadata.
+    Supports letter-digit splitting (bay2 -> bay 2), abbreviation normalization,
+    instant static route-to-bay lookup, partial-match candidates, and landmark geocoding fallback.
     """
     q = (query or "").strip()
     if not q:
         return []
     idx = load_index()
+    stop_routes = idx.get("stop_routes") or {}
 
-    # Direct 5-digit stop code lookup (stop number -> stop name)
+    # Direct 5-digit stop code lookup (stop number -> stop name + routes)
     m_code = re.fullmatch(r"(?:stop\s*)?(\d{5})", q, re.I)
     if m_code:
         code = m_code.group(1)
         info = idx["stops"].get(code)
         if not info:
             return []
-        item = {"stop": code, "name": info[1]}
+        item: dict = {"stop": code, "name": info[1]}
         if len(info) >= 4:
             item["lat"], item["lon"] = info[2], info[3]
+        if code in stop_routes:
+            item["routes"] = stop_routes[code]
         return [item]
 
     q_low = q.lower()
-    raw_tokens = [t for t in re.findall(r"[a-z0-9]+", q_low) if t]
-    tokens = [t for t in raw_tokens if t not in _SEARCH_NOISE] or raw_tokens
+    raw_tokens, tokens = _tokenize_stop_query(q)
     if not tokens:
         return []
 
+    rkey = normalize_route_key(route) if route else ""
     wants_platform = "platform" in raw_tokens or "skytrain" in raw_tokens
-    scored = []
+
+    exact_scored = []
+    partial_scored = []
     for code, info in idx["stops"].items():
         if not code.isdigit() or len(code) != 5:
             continue
         name = info[1]
         nlow = name.lower()
-        hits = sum(1 for t in tokens if t in nlow)
+        # Match tokens as substrings (with word-boundary bonus for short tokens like '2' or 'w')
+        hits = 0
+        boundary_bonus = 0
+        for t in tokens:
+            if len(t) == 1:
+                if re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", nlow):
+                    hits += 1
+                    boundary_bonus += 15
+            elif t in nlow:
+                hits += 1
+                if re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", nlow):
+                    boundary_bonus += 10
         if hits == 0:
             continue
-        if len(tokens) >= 2 and hits < len(tokens):
-            continue
-        score = hits * 100
+        score = hits * 100 + boundary_bonus
         if q_low in nlow:
             score += 60
         if nlow.startswith(tokens[0]):
@@ -628,51 +689,59 @@ def search_stops(query: str, route: Optional[str] = None, limit: int = 8) -> lis
             score -= 70
         if "@ bay" in nlow:
             score += 15
-        scored.append((-score, name, code, info))
+        if rkey and code in stop_routes and rkey in stop_routes[code]:
+            score += 250
+        entry = (-score, name, code, info)
+        if hits == len(tokens):
+            exact_scored.append(entry)
+        elif hits >= max(1, len(tokens) - 1):
+            partial_scored.append(entry)
 
+    scored = exact_scored if exact_scored else partial_scored
     scored.sort(key=lambda x: (x[0], x[1]))
     candidates = scored[:20]
+
+    # If no name match, fall back to Metro Vancouver geocoding -> nearby stops
     if not candidates:
+        geo = geocode_metro_vancouver(q)
+        if geo:
+            glat, glon, _ = geo
+            nearby = find_nearby_stops(glat, glon, limit=10, max_m=1000)
+            if rkey and stop_routes:
+                filtered = [s for s in nearby if rkey in (stop_routes.get(s["stop"]) or [])]
+                if filtered:
+                    nearby = filtered
+            out = []
+            for s in nearby[:max(1, min(limit, 10))]:
+                item = dict(s)
+                if s["stop"] in stop_routes:
+                    item["routes"] = stop_routes[s["stop"]]
+                if rkey and rkey in (stop_routes.get(s["stop"]) or []):
+                    item["serves_route"] = rkey
+                out.append(item)
+            return out
         return []
 
-    rkey = normalize_route_key(route) if route else ""
     matched_codes: set[str] = set()
     if rkey:
-        # 1) Fast in-memory GTFS-RT check across candidate stop_ids
-        sid_to_code = {info[0]: code for _, _, code, info in candidates}
-        api_key = (os.environ.get("TRANSLINK_API_KEY") or "").strip()
-        rt_hits = _match_route_in_rt(set(sid_to_code.keys()), rkey, api_key)
-        for sid in rt_hits:
-            matched_codes.add(sid_to_code[sid])
-
-        # 2) Also check stop routes in parallel for top bays (finds all directions + scheduled-only bays)
-        from concurrent.futures import ThreadPoolExecutor
-        from agent.tools.translink import fetch_routes
-
-        def _check(c: str) -> Optional[str]:
-            try:
-                rts = fetch_routes(c)
-                if any(normalize_route_key(r) == rkey for r in rts):
-                    return c
-            except Exception:
-                pass
-            return None
-
-        top_codes = [code for _, _, code, _ in candidates[:10] if code not in matched_codes]
-        if top_codes:
-            with ThreadPoolExecutor(max_workers=min(6, len(top_codes))) as ex:
-                for hit in ex.map(_check, top_codes):
-                    if hit:
-                        matched_codes.add(hit)
-
+        if stop_routes:
+            matched_codes = {code for _, _, code, _ in candidates if rkey in (stop_routes.get(code) or [])}
+        else:
+            # Legacy fallback when static stop_routes isn't present
+            sid_to_code = {info[0]: code for _, _, code, info in candidates}
+            api_key = (os.environ.get("TRANSLINK_API_KEY") or "").strip()
+            for sid in _match_route_in_rt(set(sid_to_code.keys()), rkey, api_key):
+                matched_codes.add(sid_to_code[sid])
         if matched_codes:
             candidates = [c for c in candidates if c[2] in matched_codes]
 
     results = []
     for _, name, code, info in candidates[:max(1, min(limit, 12))]:
-        item: dict = {"stop": code, "name": name}
+        item = {"stop": code, "name": name}
         if len(info) >= 4:
             item["lat"], item["lon"] = info[2], info[3]
+        if code in stop_routes:
+            item["routes"] = stop_routes[code]
         if rkey and code in matched_codes:
             item["serves_route"] = rkey
         results.append(item)
