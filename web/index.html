@@ -83,6 +83,7 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
 .alert-chip { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
 .alert-chip.ok { background: color-mix(in srgb, var(--live) 14%, transparent); color: var(--live); }
 .alert-chip.warn { background: color-mix(in srgb, var(--cached) 16%, transparent); color: var(--cached); }
+.alert-chip.na { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
 .line-alert-box { margin-top: 10px; background: var(--panel); border: 1px solid var(--line);
                   border-radius: 10px; padding: 12px 14px; }
 .line-alert-box ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink); }
@@ -447,12 +448,15 @@ async function refreshSkyAlerts() {
 
 function renderSkyLineBar() {
   const order = ['expo', 'millennium', 'canada'];
+  const alertsOk = skyNet.alerts_source === 'gtfs-rt-v3';
   $('skyLineBar').innerHTML = order.map((lid) => {
     const lm = skyNet.lines[lid];
     const list = (skyNet.alerts && skyNet.alerts[lid]) || [];
-    const chip = list.length
-      ? `<span class="alert-chip warn">${list.length} alert${list.length > 1 ? 's' : ''}</span>`
-      : `<span class="alert-chip ok">Normal</span>`;
+    const chip = !alertsOk
+      ? `<span class="alert-chip na">Alerts N/A</span>`
+      : list.length
+        ? `<span class="alert-chip warn">${list.length} alert${list.length > 1 ? 's' : ''}</span>`
+        : `<span class="alert-chip ok">Normal</span>`;
     const active = skyActiveLine === lid ? ' active' : '';
     return `<button type="button" class="line-pill${active}" data-line="${lid}">
       <span class="line-name"><span class="line-dot" style="background:${lm.color}"></span>${esc(lm.name)}</span>
@@ -479,17 +483,21 @@ function renderSkyLineAlerts() {
   }
   const lm = skyNet.lines[skyActiveLine];
   const list = (skyNet.alerts && skyNet.alerts[skyActiveLine]) || [];
-  const srcNote = skyNet.alerts_source === 'gtfs-rt-v3'
+  const alertsOk = skyNet.alerts_source === 'gtfs-rt-v3';
+  const srcNote = alertsOk
     ? `Live GTFS-RT v3 alerts · as of ${esc(skyNet.as_of_local)}`
     : 'Live alerts unavailable (configure TRANSLINK_API_KEY)';
   box.hidden = false;
+  const bodyHtml = !alertsOk
+    ? `<div class="sub" style="margin-top:6px">Live alerts could not be checked for ${esc(lm.name)} right now.</div>`
+    : list.length
+      ? `<ul>${list.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+      : `<div class="sub" style="margin-top:6px">No active TransLink service alerts for ${esc(lm.name)}.</div>`;
   box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
     <div><span class="rt-solid" style="background:${lm.color};color:${lm.text_color}">${esc(lm.name)}</span>
     <span class="sub">${srcNote}</span></div>
     <button type="button" id="closeLineAlert" style="background:transparent;color:var(--muted);padding:2px 8px;font-size:13px">Show all lines</button>
-  </div>` + (list.length
-    ? `<ul>${list.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
-    : `<div class="sub" style="margin-top:6px">No active TransLink service alerts for ${esc(lm.name)}.</div>`);
+  </div>` + bodyHtml;
   $('closeLineAlert').addEventListener('click', () => {
     skyActiveLine = null;
     renderSkyLineBar();
