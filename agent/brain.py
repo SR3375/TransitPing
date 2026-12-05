@@ -111,12 +111,18 @@ def _get_skytrain(ctx: dict, station=None, n=8, **_) -> dict:
     st = (str(station).strip() if station is not None else "")
     if not st:
         net = get_network()
+        raw_stations = net.get("stations") or {}
+        stations = (
+            [{"id": sid, "name": s["name"], "lines": s["lines"]} for sid, s in raw_stations.items()]
+            if isinstance(raw_stations, dict)
+            else [{"id": s["id"], "name": s["name"], "lines": s["lines"]} for s in raw_stations]
+        )
         return {
             "ok": net.get("ok", True),
             "as_of_local": net.get("as_of_local"),
             "alerts_source": net.get("alerts_source"),
             "alerts": net.get("alerts"),
-            "stations": [{"id": s["id"], "name": s["name"], "lines": s["lines"]} for s in net.get("stations", [])],
+            "stations": stations,
         }
     return get_station_departures(st, n=max(1, min(20, int(n or 8))))
 
