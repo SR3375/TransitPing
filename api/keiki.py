@@ -107,7 +107,7 @@ class handler(BaseHTTPRequestHandler):
         _seed_history(conv_id, turn)
 
         try:
-            reply_text = brain.handle(text, conv_id=conv_id)
+            reply_text = brain.handle(text, conversation_id=conv_id)
             keiki.reply(turn, reply_text)
             keiki.complete(turn)
             return self._send(200, {"ok": True})
