@@ -527,6 +527,158 @@ def find_nearby_stops(lat: float, lon: float, limit: int = 5, max_m: int = 1500)
     ]
 
 
+_SEARCH_NOISE = {"bus", "buses", "stop", "stops", "the", "at", "in", "of", "for", "near", "translink", "time", "times"}
+
+
+def _match_route_in_rt(stop_ids: set[str], route: str, api_key: str, timeout: float = 5.0) -> set[str]:
+    """Return subset of stop_ids currently served by route in live GTFS-RT v3."""
+    if not stop_ids or not route or not api_key:
+        return set()
+    idx = load_index()
+    rkey = normalize_route_key(route)
+    route_ids = set(idx["routes"].get(rkey) or [])
+    if not route_ids:
+        return set()
+    try:
+        rt_bytes = _fetch_feed_bytes(RT_URL, api_key, RT_TTL_S, timeout=timeout)
+    except Exception:
+        return set()
+    matched: set[str] = set()
+    for f, _, v in _decode_fields(rt_bytes):
+        if f != 2 or not isinstance(v, (bytes, bytearray)):
+            continue
+        tu_bytes = None
+        for ef, _, ev in _decode_fields(v):
+            if ef == 3 and isinstance(ev, (bytes, bytearray)):
+                tu_bytes = ev
+                break
+        if not tu_bytes:
+            continue
+        route_id = ""
+        stus: list[bytes] = []
+        for tuf, _, tuv in _decode_fields(tu_bytes):
+            if tuf == 1 and isinstance(tuv, (bytes, bytearray)):
+                for tf, _, tv in _decode_fields(tuv):
+                    if tf == 5:
+                        route_id = _as_str(tv)
+                        break
+            elif tuf == 2 and isinstance(tuv, (bytes, bytearray)):
+                stus.append(tuv)
+        if route_id not in route_ids:
+            continue
+        for stu in stus:
+            for sf, _, sv in _decode_fields(stu):
+                if sf == 4:
+                    sid = _as_str(sv)
+                    if sid in stop_ids:
+                        matched.add(sid)
+                    break
+    return matched
+
+
+def search_stops(query: str, route: Optional[str] = None, limit: int = 8) -> list[dict]:
+    """Bidirectional lookup between 5-digit TransLink stop numbers and stop names.
+
+    When `route` is supplied (e.g. query='Edmonds Station', route='106'), resolves which
+    specific bay(s) serve that route using live GTFS-RT v3 + TransLink route metadata.
+    """
+    q = (query or "").strip()
+    if not q:
+        return []
+    idx = load_index()
+
+    # Direct 5-digit stop code lookup (stop number -> stop name)
+    m_code = re.fullmatch(r"(?:stop\s*)?(\d{5})", q, re.I)
+    if m_code:
+        code = m_code.group(1)
+        info = idx["stops"].get(code)
+        if not info:
+            return []
+        item = {"stop": code, "name": info[1]}
+        if len(info) >= 4:
+            item["lat"], item["lon"] = info[2], info[3]
+        return [item]
+
+    q_low = q.lower()
+    raw_tokens = [t for t in re.findall(r"[a-z0-9]+", q_low) if t]
+    tokens = [t for t in raw_tokens if t not in _SEARCH_NOISE] or raw_tokens
+    if not tokens:
+        return []
+
+    wants_platform = "platform" in raw_tokens or "skytrain" in raw_tokens
+    scored = []
+    for code, info in idx["stops"].items():
+        if not code.isdigit() or len(code) != 5:
+            continue
+        name = info[1]
+        nlow = name.lower()
+        hits = sum(1 for t in tokens if t in nlow)
+        if hits == 0:
+            continue
+        if len(tokens) >= 2 and hits < len(tokens):
+            continue
+        score = hits * 100
+        if q_low in nlow:
+            score += 60
+        if nlow.startswith(tokens[0]):
+            score += 20
+        if "unload only" in nlow:
+            score -= 80
+        if not wants_platform and "platform" in nlow:
+            score -= 70
+        if "@ bay" in nlow:
+            score += 15
+        scored.append((-score, name, code, info))
+
+    scored.sort(key=lambda x: (x[0], x[1]))
+    candidates = scored[:20]
+    if not candidates:
+        return []
+
+    rkey = normalize_route_key(route) if route else ""
+    matched_codes: set[str] = set()
+    if rkey:
+        # 1) Fast in-memory GTFS-RT check across candidate stop_ids
+        sid_to_code = {info[0]: code for _, _, code, info in candidates}
+        api_key = (os.environ.get("TRANSLINK_API_KEY") or "").strip()
+        rt_hits = _match_route_in_rt(set(sid_to_code.keys()), rkey, api_key)
+        for sid in rt_hits:
+            matched_codes.add(sid_to_code[sid])
+
+        # 2) Also check stop routes in parallel for top bays (finds all directions + scheduled-only bays)
+        from concurrent.futures import ThreadPoolExecutor
+        from agent.tools.translink import fetch_routes
+
+        def _check(c: str) -> Optional[str]:
+            try:
+                rts = fetch_routes(c)
+                if any(normalize_route_key(r) == rkey for r in rts):
+                    return c
+            except Exception:
+                pass
+            return None
+
+        top_codes = [code for _, _, code, _ in candidates[:10] if code not in matched_codes]
+        if top_codes:
+            with ThreadPoolExecutor(max_workers=min(6, len(top_codes))) as ex:
+                for hit in ex.map(_check, top_codes):
+                    if hit:
+                        matched_codes.add(hit)
+
+        if matched_codes:
+            candidates = [c for c in candidates if c[2] in matched_codes]
+
+    results = []
+    for _, name, code, info in candidates[:max(1, min(limit, 12))]:
+        item: dict = {"stop": code, "name": name}
+        if len(info) >= 4:
+            item["lat"], item["lon"] = info[2], info[3]
+        if rkey and code in matched_codes:
+            item["serves_route"] = rkey
+        results.append(item)
+    return results
+
+
 if __name__ == "__main__":
     import sys
     if "--refresh-index" in sys.argv:

@@ -24,7 +24,7 @@ from agent.config import load_env
 load_env()
 
 from agent import watcher  # noqa: E402
-from agent.tools.gtfs_rt import find_nearby_stops, geocode_metro_vancouver
+from agent.tools.gtfs_rt import find_nearby_stops, geocode_metro_vancouver, search_stops
 from agent.tools.skytrain import get_network, get_station_departures  # noqa: E402
 from agent.tools.translink import get_departures  # noqa: E402
 
@@ -38,7 +38,7 @@ SYSTEM = """You are TransitPing, a texting assistant for Metro Vancouver transit
 Write like a text message: plain text, no markdown. Keep each line short and scannable.
 
 Rules you must keep:
-1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Copy every route number verbatim from the tool result (e.g. keep "99" as "99", never alter it to "9"). Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign), ask for it. When listing departures (with or without a route), start directly with the departure lines — do NOT include an opening header/title line like "Stop ... as of HH:MM:" or "... departures as of HH:MM:". List ALL trips returned in trips (all arrivals within 45 min; 1 short line per departure showing route number, destination, time, in_min, and live/scheduled/cached). Do NOT omit any trip or route. To plan an arrival time you need the route, so ask which one.
+1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Copy every route number verbatim from the tool result (e.g. keep "99" as "99", never alter it to "9"). Never invent or guess a stop number. If the user gives a stop name, station, or intersection instead of a 5-digit stop number (e.g. "Edmonds Station 106", "Metrotown bus", "what stop number is UBC Exchange Bay 7") or asks what stop a 5-digit number is, ALWAYS call search_stops(query, route) first to convert between stop names and 5-digit stop numbers, then immediately call get_departures for the matched stop(s). Only ask for the 5-digit stop number if search_stops finds no match. When listing departures (with or without a route), start directly with the departure lines — do NOT include an opening header/title line like "Stop ... as of HH:MM:" or "... departures as of HH:MM:". List ALL trips returned in trips (all arrivals within 45 min; 1 short line per departure showing route number, destination, time, in_min, and live/scheduled/cached). Do NOT omit any trip or route. To plan an arrival time you need the route, so ask which one.
 2. Label every time exactly as the tool did: "live" (GPS prediction), "scheduled" (timetable only, not tracked) or "cached" (saved copy because the live feed is down). Do NOT add an "as of HH:MM" header line.
 3. Never do arithmetic. Use in_min, leave_in_min, arrive_est and spare_min from the tool. For a different calculation, call the tool again with different parameters.
 4. If plan.needs is set, ask the user only for that (ride_min means: how many minutes is the bus ride?). If plan.constraints.assumed is set, say how you read their time.
@@ -46,8 +46,9 @@ Rules you must keep:
 6. If anything is simulated, say plainly it is a SIMULATED disruption for the demo.
 7. If the feed is down or a stop/route is wrong, say so plainly. Don't fill gaps from memory.
 8. When the user has picked a ride, offer to watch it. When they say yes, call watch_trip with that trip_id and confirm what you're watching.
-9. For SkyTrain (Expo, Millennium, Canada Line) schedules or service alerts, call get_skytrain (omit station first to get all 54 station IDs and live per-line alerts; pass station ID for scheduled departures).
+9. For SkyTrain (Expo, Millennium, Canada Line) schedules or service alerts, call get_skytrain (omit station first to get all 54 station IDs and live per-line alerts; pass station ID for scheduled departures). If the user asks about a BUS or bus route at a station (e.g. "bus 106 at Edmonds Station"), call search_stops(query, route) + get_departures — NOT get_skytrain.
 10. When the user shares a location (lat/lon, Apple Maps pin, street address, or landmark) or asks for the nearest bus stop, call find_nearby_stops first, then IMMEDIATELY call get_departures for the closest stop (if it has no upcoming departures, try the next closest stop). Start your reply with the closest stop (stop number, name, walking distance/minutes) followed by its upcoming departures within 45 min.
+11. When using search_stops to answer a stop-name bus query, if multiple stops match with serves_route (e.g. two directions/bays at the same station), call get_departures for up to 3 matched bays so every direction is covered, and label each section with its 5-digit stop number and bay/stop name (e.g. "52771 Edmonds Station @ Bay 4").
 Current local time: {now}."""
 
 _STOP = {"type": "string", "description": "5-digit TransLink stop number from the bus-stop sign, e.g. 60654. Only a number the user gave or a tool result showed."}
@@ -95,6 +96,16 @@ TOOLS = [
             "query": {"type": "string", "description": "Street address or landmark in Metro Vancouver if lat/lon not provided, e.g. '322 Water St, Vancouver'"},
             "limit": {"type": "integer", "description": "Number of nearest stops to return (default 5)."},
         }}}},
+    {"type": "function", "function": {
+        "name": "search_stops",
+        "description": ("Convert between TransLink bus stop names (e.g. 'Edmonds Station', 'Metrotown Bay 2', "
+                        "'Kingsway @ Joyce') and 5-digit stop numbers. Pass optional `route` (e.g. '106') "
+                        "to pinpoint the exact bay serving that bus route."),
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "Stop name, station, bay, intersection, OR a 5-digit stop number to look up its official name."},
+            "route": {"type": "string", "description": "Optional bus route number (e.g. '106', 'R1', '99') to identify the exact bay serving that route."},
+            "limit": {"type": "integer", "description": "Max stops to return (default 8)."},
+        }, "required": ["query"]}}},
 ]
 
 
@@ -167,11 +178,22 @@ def _find_nearby_stops(ctx: dict, lat=None, lon=None, query=None, limit=5, **_) 
     return out
 
 
+def _search_stops(ctx: dict, query=None, route=None, limit=8, **_) -> dict:
+    q = (str(query).strip() if query is not None else "")
+    if not q:
+        return {"ok": False, "message": "Provide a stop name, station, or 5-digit stop number."}
+    stops = search_stops(q, route=(str(route).strip() if route else None), limit=max(1, min(12, int(limit or 8))))
+    if not stops:
+        return {"ok": False, "message": f"No TransLink stops matched {q!r}."}
+    return {"ok": True, "query": q, "route": route, "stops": stops}
+
+
 IMPLS = {
     "get_departures": _get_departures,
     "watch_trip": _watch_trip,
     "get_skytrain": _get_skytrain,
     "find_nearby_stops": _find_nearby_stops,
+    "search_stops": _search_stops,
 }
 
 
