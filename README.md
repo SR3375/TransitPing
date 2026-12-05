@@ -30,6 +30,25 @@ python3 -m agent.tools.translink 60654 R1
 python3 scripts/capture_cache.py 60654:R1
 ```
 
+## Agent: brain + Keiki + watcher
+
+Keys go in `.env`: `AI_GATEWAY_API_KEY` (Vercel AI Gateway), `KEIKI_API_KEY`
+(watcher pushes) and `KEIKI_HARNESS_KEY` (Keiki agent → Setup → Connect your
+agent → Pull → Create key).
+
+```bash
+python3 -m agent.brain "When is the next R1 at 60654?"   # one message; logs [tool] lines
+python3 -m agent.brain                                     # terminal chat + watcher (log only)
+python3 -m agent.brain --keiki                             # iMessage via Keiki inbox + watcher pushes
+SIMULATE_DELAY=1 POLL_SECONDS=20 python3 -m agent.brain --keiki   # demo: fake cancel, labelled SIMULATED
+```
+
+The watcher re-checks a watched departure every `POLL_SECONDS` and texts a new
+plan when it is cancelled or a live prediction runs `DELAY_THRESHOLD_MIN`+ late.
+Its log (`tmp/watcher.log`) shows on the board when served by `dev_server.py`.
+Keiki's plan-less shared line allows 5 inbound + 5 outbound messages per agent
+in total, so rehearse pushes sparingly.
+
 ## `/api/transit`
 
 | Param | Meaning |

@@ -1,0 +1,209 @@
+"""TransitPing brain: the LLM tool-calling loop.
+
+    python3 -m agent.brain "When's the next R1 at 60654?"   # one message
+    python3 -m agent.brain                                   # chat in the terminal (+ watcher)
+    python3 -m agent.brain --keiki                           # serve iMessage via Keiki inbox (+ watcher)
+
+The model decides and phrases; Python computes every number
+(agent/tools/translink.py). Each tool call is logged:  [tool] get_departures {...}
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+from agent.config import load_env
+
+load_env()
+
+from agent import watcher  # noqa: E402
+from agent.tools.translink import get_departures  # noqa: E402
+
+GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
+MAX_STEPS = 6
+HISTORY_MESSAGES = 12  # user/assistant messages kept per conversation
+
+SYSTEM = """You are TransitPing, a texting assistant for Metro Vancouver transit (TransLink).
+Write like a text message: at most 3 short lines, plain text, no markdown.
+
+Rules you must keep:
+1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign) or the route, ask for it.
+2. Label every time exactly as the tool did: "live" (GPS prediction), "scheduled" (timetable only, not tracked) or "cached" (saved copy because the live feed is down). Say "as of HH:MM" using as_of_local.
+3. Never do arithmetic. Use in_min, leave_in_min, arrive_est and spare_min from the tool. For a different calculation, call the tool again with different parameters.
+4. If plan.needs is set, ask the user only for that (ride_min means: how many minutes is the bus ride?). If plan.constraints.assumed is set, say how you read their time.
+5. If the user pushes back ("too early", "can't leave before 9", "I'll walk 10 min"), call get_departures again with the new constraint (not_before, arrive_by, walk_min) and give the new plan. Never just acknowledge.
+6. If anything is simulated, say plainly it is a SIMULATED disruption for the demo.
+7. If the feed is down or a stop/route is wrong, say so plainly. Don't fill gaps from memory.
+8. When the user has picked a ride, offer to watch it. When they say yes, call watch_trip with that trip_id and confirm what you're watching.
+Current local time: {now}."""
+
+_STOP = {"type": "string", "description": "5-digit TransLink stop number from the bus-stop sign, e.g. 60654. Only a number the user gave or a tool result showed."}
+_ROUTE = {"type": "string", "description": "Route short name, e.g. R1, 99, 25."}
+_ARRIVE = {"type": "string", "description": "When the user must arrive, HH:MM (24h or am/pm). Needs ride_min."}
+_RIDE = {"type": "integer", "description": "Minutes on the bus from this stop to the destination, only if the user said it."}
+_WALK = {"type": "integer", "description": "Minutes for the user to walk to the stop, if they said it."}
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "get_departures",
+        "description": ("Real-time TransLink departures for one route at one stop: minutes until "
+                        "departure, a live/scheduled/cached label, cancellation state, and a computed "
+                        "plan (recommended departure, leave_in_min, arrive_est, spare_min)."),
+        "parameters": {"type": "object", "properties": {
+            "stop": _STOP, "route": _ROUTE, "arrive_by": _ARRIVE, "ride_min": _RIDE, "walk_min": _WALK,
+            "not_before": {"type": "string", "description": "Earliest acceptable departure, HH:MM (e.g. after 'too early')."},
+        }, "required": ["stop", "route"]}}},
+    {"type": "function", "function": {
+        "name": "watch_trip",
+        "description": ("Keep watching one departure and text the user a new plan if it is cancelled "
+                        "or runs late. Call only after the user agrees."),
+        "parameters": {"type": "object", "properties": {
+            "stop": _STOP, "route": _ROUTE,
+            "trip_id": {"type": "string", "description": "trip_id of the departure to watch, from get_departures."},
+            "arrive_by": _ARRIVE, "ride_min": _RIDE, "walk_min": _WALK,
+        }, "required": ["stop", "route", "trip_id"]}}},
+]
+
+
+def _slim(res: dict) -> dict:
+    """What the model sees: labels and minutes, no raw epochs to do sums with."""
+    if not res.get("ok"):
+        return {"ok": False, "message": res.get("message")}
+    out = {k: res.get(k) for k in ("stop", "stop_name", "route", "source", "as_of_local",
+                                   "simulated", "summary", "plan")}
+    out["trips"] = [{k: t[k] for k in ("trip_id", "time", "in_min", "label", "delay_min",
+                                       "cancelled", "to", "simulated") if k in t}
+                    for t in res["trips"]]
+    return out
+
+
+def _get_departures(ctx: dict, stop=None, route=None, arrive_by=None, ride_min=None,
+                    walk_min=None, not_before=None, **_) -> dict:
+    return _slim(get_departures(stop, route, n=6, arrive_by=arrive_by, ride_min=ride_min,
+                                walk_min=walk_min, not_before=not_before))
+
+
+def _watch_trip(ctx: dict, stop=None, route=None, trip_id=None, arrive_by=None,
+                ride_min=None, walk_min=None, **_) -> dict:
+    return watcher.add_watch(ctx["conversation_id"], stop, route, trip_id,
+                             arrive_by=arrive_by, ride_min=ride_min, walk_min=walk_min)
+
+
+IMPLS = {"get_departures": _get_departures, "watch_trip": _watch_trip}
+
+
+def _chat(messages: list) -> dict:
+    key = (os.environ.get("AI_GATEWAY_API_KEY") or "").strip()
+    if not key or not key.isascii() or " " in key:
+        raise RuntimeError("AI_GATEWAY_API_KEY in .env is empty or not a key "
+                           "(create one at vercel.com -> AI Gateway -> API Keys)")
+    body = {"model": os.environ.get("MODEL_PLAN") or "anthropic/claude-sonnet-5.5",
+            "messages": messages, "tools": TOOLS, "tool_choice": "auto",
+            "temperature": 0.2, "max_tokens": 350}
+    req = urllib.request.Request(GATEWAY_URL, data=json.dumps(body).encode("utf-8"), headers={
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"AI Gateway HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}") from e
+    return data["choices"][0]["message"]
+
+
+_histories: dict = {}
+
+
+def handle(text: str, conversation_id: str = "cli") -> str:
+    """One inbound message -> one reply. Logs every tool call."""
+    t0 = time.time()
+    history = _histories.setdefault(conversation_id, [])
+    now = datetime.now().astimezone().strftime("%a %H:%M")
+    messages = ([{"role": "system", "content": SYSTEM.format(now=now)}] + history
+                + [{"role": "user", "content": text}])
+    ctx = {"conversation_id": conversation_id}
+    reply = ""
+    for _ in range(MAX_STEPS):
+        msg = _chat(messages)
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            reply = (msg.get("content") or "").strip()
+            break
+        messages.append({"role": "assistant", "content": msg.get("content"), "tool_calls": calls})
+        for c in calls:
+            name = c["function"]["name"]
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            print(f"[tool] {name} {json.dumps(args, ensure_ascii=False)}", flush=True)
+            fn = IMPLS.get(name)
+            try:
+                result = fn(ctx, **args) if fn else {"ok": False, "message": f"unknown tool {name}"}
+            except Exception as e:  # a broken tool must never kill the reply
+                result = {"ok": False, "message": f"tool error: {e}"}
+            messages.append({"role": "tool", "tool_call_id": c["id"],
+                             "content": json.dumps(result, ensure_ascii=False)})
+    if not reply:
+        reply = "Sorry, I couldn't finish that. Send the stop number and route, e.g. 60654 R1."
+    history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
+    del history[:-HISTORY_MESSAGES]
+    print(f"[reply] {time.time() - t0:.1f}s", flush=True)
+    return reply
+
+
+def serve_keiki() -> None:
+    """Long-poll Keiki's harness inbox, answer each turn, run the watcher alongside."""
+    from channels import keiki
+    threading.Thread(target=watcher.run_forever, kwargs={"send": keiki.send}, daemon=True).start()
+    print("[keiki] waiting for messages (Ctrl-C to stop)", flush=True)
+    while True:
+        try:
+            turn = keiki.next_turn(wait=25)
+        except Exception as e:
+            print(f"[keiki] inbox error: {e}; retrying in 3 s", flush=True)
+            time.sleep(3)
+            continue
+        if not turn:
+            continue
+        cid, text = keiki.turn_conversation(turn), keiki.turn_text(turn)
+        print(f"[in] {cid}: {text!r}", flush=True)
+        try:
+            if text:
+                keiki.typing(turn)
+                answer = handle(text, cid)
+                keiki.reply(turn, answer)
+                print(f"[out] {cid}: {answer}", flush=True)
+            keiki.complete(turn)
+        except Exception as e:
+            print(f"[keiki] turn failed: {e}", flush=True)
+            try:
+                keiki.complete(turn, error=str(e))
+            except Exception:
+                pass
+
+
+def main(argv: list) -> None:
+    if "--keiki" in argv:
+        return serve_keiki()
+    if argv:
+        print(handle(" ".join(argv)))
+        return
+    threading.Thread(target=watcher.run_forever, daemon=True).start()  # log-only in the terminal
+    print("TransitPing chat. Ctrl-D to quit.")
+    while True:
+        try:
+            text = input("> ").strip()
+        except EOFError:
+            break
+        if text:
+            print(handle(text))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

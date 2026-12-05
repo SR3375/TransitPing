@@ -35,6 +35,13 @@ class DevHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self._is_api():
             return TransitHandler.do_GET(self)
+        if urlparse(self.path).path.rstrip("/") == "/api/watchlog":  # board's watcher panel
+            try:
+                with open(os.path.join(ROOT, "tmp", "watcher.log")) as f:
+                    lines = f.read().splitlines()[-40:]
+            except OSError:
+                lines = []
+            return self._send(200, lines)
         return super().do_GET()
 
     def do_POST(self):
