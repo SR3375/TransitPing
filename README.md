@@ -1,0 +1,55 @@
+# TransitPing
+
+Text a goal, get a real-time TransLink plan, and get pinged if the ride breaks.
+Built in one day at the BIOS SPHERE Agent Building Competition (Dec 5 2026).
+
+```
+iMessage ──▶ Keiki (channel) ──▶ agent/brain.py (LLM + tools loop)
+                                    ├─▶ agent/tools/translink.py  (data + all arithmetic)
+                                    └─▶ channels/keiki.py         (send)
+browser  ──▶ web/index.html ──▶ /api/transit (Vercel function)
+```
+
+| Path | What it does |
+|---|---|
+| `api/transit.py` | Vercel function. `GET /api/transit?stop=60654&route=R1`; also takes Keiki's webhook-tool `POST {"input": {...}}` |
+| `agent/tools/translink.py` | Fetch, normalise, label, plan. Every number is computed here, never by the model |
+| `web/index.html` | Status board: next departures, live/scheduled/cached badge, `as_of`, watcher log |
+| `data/cache/` | Real captured responses, used when the live feed fails (labelled `cached`) |
+| `dev_server.py` | Local stand-in for Vercel (board + API on one port) |
+| `scripts/capture_cache.py` | Refresh `data/cache/` before the demo |
+
+## Run locally
+
+Stdlib only, so the macOS system `python3` works.
+
+```bash
+cp .env.example .env               # then fill in the keys
+python3 dev_server.py              # http://localhost:3000
+python3 -m agent.tools.translink 60654 R1
+python3 scripts/capture_cache.py 60654:R1
+```
+
+## `/api/transit`
+
+| Param | Meaning |
+|---|---|
+| `stop`, `route` | Required. 5-digit stop number (on the sign) and route short name |
+| `arrive_by`, `ride_min` | Plan an arrival: latest departure that still arrives 5+ min early |
+| `walk_min` | Minutes to walk to the stop (shifts "leave in") |
+| `not_before` | Earliest acceptable departure (for "too early" objections) |
+| `n` | Departures to return (default 6) |
+| `simulate=1` | Demo only: cancels the next departure, labelled SIMULATED everywhere |
+
+Each trip has `time`, `in_min`, `live`, `label` (`live` / `scheduled` / `cached`),
+`delay_min` and `cancelled`; the response carries `as_of`, `source` and a
+ready-to-send `summary`. Wrong stops or routes answer `200` with `ok: false` and a
+message an agent can relay; only a missing `stop`/`route` returns `400`.
+
+## Rules the code keeps
+
+- Arithmetic never runs in the model.
+- Every time is labelled `live` / `scheduled` / `cached` with `as_of`.
+- Ambiguity is surfaced, not guessed (an "8:40" with no am/pm is reported as assumed).
+- If TransLink is unreachable, answer from `data/cache/` and say so.
+- Simulated disruptions are always labelled as simulated.

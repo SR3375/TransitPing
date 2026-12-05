@@ -1,0 +1,52 @@
+"""Local stand-in for Vercel: serves web/ and /api/transit on one port.
+
+    python3 dev_server.py            # http://localhost:3000
+    PORT=8080 python3 dev_server.py
+
+Also plan B for the demo: if Vercel or the venue Wi-Fi misbehaves, run this
+and open localhost (the feed falls back to data/cache/). Stdlib only.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+
+from agent.config import load_env  # noqa: E402
+
+load_env()
+
+from api.transit import handler as TransitHandler  # noqa: E402
+
+
+class DevHandler(SimpleHTTPRequestHandler):
+    _send = TransitHandler._send
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=os.path.join(ROOT, "web"), **kwargs)
+
+    def _is_api(self) -> bool:
+        return urlparse(self.path).path.rstrip("/") == "/api/transit"
+
+    def do_GET(self):
+        if self._is_api():
+            return TransitHandler.do_GET(self)
+        return super().do_GET()
+
+    def do_POST(self):
+        if self._is_api():
+            return TransitHandler.do_POST(self)
+        self.send_error(404)
+
+    def do_OPTIONS(self):
+        return TransitHandler.do_OPTIONS(self)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT") or 3000)
+    print(f"TransitPing dev server: http://localhost:{port}   api: /api/transit?stop=60654&route=R1")
+    ThreadingHTTPServer(("127.0.0.1", port), DevHandler).serve_forever()
