@@ -247,10 +247,14 @@ def normalise(raw: list, route: str, fetched_at: float, now: float,
             if secs < -30:  # already left
                 continue
             live = bool(t.get("rt")) and not cached
+            rt_name = str(r.get("rs") or route).strip()
+            to_name = str(r.get("dn") or "").strip()
+            if rt_name and to_name:
+                to_name = re.sub(rf"^0*{re.escape(rt_name.lstrip('0') or rt_name)}\s+", "", to_name, flags=re.I)
             trips.append({
                 "trip_id": str(t.get("ti") or ""),
-                "route": str(r.get("rs") or route),
-                "to": str(r.get("dn") or ""),
+                "route": rt_name,
+                "to": to_name,
                 "time": clock(ut, offset),
                 "epoch": ut,
                 "in_min": max(0, int(secs // 60)),
