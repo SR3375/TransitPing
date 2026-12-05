@@ -13,7 +13,8 @@ browser  ──▶ web/index.html ──▶ /api/transit (Vercel function)
 | Path | What it does |
 |---|---|
 | `api/transit.py` | Vercel function. `GET /api/transit?stop=60654&route=R1`; also takes Keiki's webhook-tool `POST {"input": {...}}` |
-| `agent/tools/translink.py` | Fetch, normalise, label, plan. Every number is computed here, never by the model |
+| `agent/tools/translink.py` | Fetch (official GTFS-RT v3), normalise, label, plan. Every number is computed here, never by the model |
+| `agent/tools/gtfs_rt.py` | Stdlib-only GTFS-RT v3 protobuf client (`gtfsrealtime` + `gtfsalerts`) and static GTFS stop/route index |
 | `web/index.html` | Status board: next departures, live/scheduled/cached badge, `as_of`, watcher log |
 | `data/cache/` | Real captured responses, used when the live feed fails (labelled `cached`) |
 | `dev_server.py` | Local stand-in for Vercel (board + API on one port) |
@@ -24,9 +25,10 @@ browser  ──▶ web/index.html ──▶ /api/transit (Vercel function)
 Stdlib only, so the macOS system `python3` works.
 
 ```bash
-cp .env.example .env               # then fill in the keys
+cp .env.example .env               # then fill in TRANSLINK_API_KEY (and agent keys)
 python3 dev_server.py              # http://localhost:3000
 python3 -m agent.tools.translink 60654 R1
+python3 -m agent.tools.gtfs_rt --refresh-index   # refresh data/gtfs_index.json.gz
 python3 scripts/capture_cache.py 60654:R1
 ```
 

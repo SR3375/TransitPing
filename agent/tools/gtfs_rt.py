@@ -1,0 +1,418 @@
+"""Official TransLink GTFS-RT v3 client (stdlib only, no protobuf dependency).
+
+Endpoints (https://developer.translink.ca):
+  * TripUpdates:   https://gtfsapi.translink.ca/v3/gtfsrealtime?apikey=<KEY>
+  * ServiceAlerts: https://gtfsapi.translink.ca/v3/gtfsalerts?apikey=<KEY>
+  * Static GTFS:   https://gtfs-static.translink.ca/gtfs/google_transit.zip
+
+A compact gzipped JSON index (data/gtfs_index.json.gz) maps 5-digit stop_code
+to internal stop_id + stop_name, route_short_name to route_id(s), and
+(route_id, direction_id) to destination headsign. If missing, it is built
+automatically from TransLink's official google_transit.zip.
+"""
+from __future__ import annotations
+
+import csv
+import gzip
+import io
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+RT_URL = "https://gtfsapi.translink.ca/v3/gtfsrealtime"
+ALERTS_URL = "https://gtfsapi.translink.ca/v3/gtfsalerts"
+STATIC_ZIP_URL = "https://gtfs-static.translink.ca/gtfs/google_transit.zip"
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+INDEX_PATH = DATA_DIR / "gtfs_index.json.gz"
+TMP_INDEX_PATH = Path(tempfile.gettempdir()) / "transitping_gtfs_index.json.gz"
+
+VANCOUVER_TZ = ZoneInfo("America/Vancouver")
+USER_AGENT = "TransitPing/0.2"
+
+RT_TTL_S = 15.0
+ALERTS_TTL_S = 60.0
+
+_BAY_RE = re.compile(r"\bBay\s+(\d+)\b", re.I)
+
+_lock = threading.Lock()
+_use_curl = False
+_index_cache: Optional[dict] = None
+_feed_cache: dict[str, tuple[float, bytes]] = {}
+
+
+class GtfsError(Exception):
+    """Official GTFS-RT v3 feed or static index could not be fetched/parsed."""
+
+
+# ── minimal protobuf wire-format decoder ──────────────────────────────────
+def _read_varint(buf: bytes, i: int) -> tuple[int, int]:
+    shift = 0
+    val = 0
+    n = len(buf)
+    while i < n:
+        b = buf[i]
+        i += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, i
+        shift += 7
+        if shift > 70:
+            raise GtfsError("Malformed protobuf varint")
+    raise GtfsError("Truncated protobuf varint")
+
+
+def _s32(v: int) -> int:
+    """Decode unsigned protobuf varint as signed 32-bit int."""
+    if v >= (1 << 63):
+        v -= 1 << 64
+    elif v >= (1 << 31):
+        v -= 1 << 32
+    return int(v)
+
+
+def _decode_fields(buf: bytes) -> list[tuple[int, int, object]]:
+    i, n = 0, len(buf)
+    out: list[tuple[int, int, object]] = []
+    while i < n:
+        tag, i = _read_varint(buf, i)
+        fnum, wtype = tag >> 3, tag & 7
+        if wtype == 0:
+            v, i = _read_varint(buf, i)
+        elif wtype == 1:
+            v, i = buf[i:i + 8], i + 8
+        elif wtype == 2:
+            ln, i = _read_varint(buf, i)
+            v, i = buf[i:i + ln], i + ln
+        elif wtype == 5:
+            v, i = buf[i:i + 4], i + 4
+        else:
+            raise GtfsError(f"Unsupported protobuf wire type {wtype}")
+        out.append((fnum, wtype, v))
+    return out
+
+
+def _as_str(v: object) -> str:
+    return v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
+
+
+# ── HTTP helper (with TLS 1.3 curl fallback) ──────────────────────────────
+def _http_get_bytes(url: str, timeout: float) -> bytes:
+    global _use_curl
+    headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+    if not _use_curl:
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise GtfsError(f"TransLink GTFS-RT v3 answered HTTP {e.code}") from None
+        except urllib.error.URLError as e:
+            if not (isinstance(getattr(e, "reason", None), ssl.SSLError) and shutil.which("curl")):
+                raise GtfsError(f"TransLink GTFS-RT v3 unreachable ({type(e).__name__})") from None
+            _use_curl = True
+        except (OSError, ValueError) as e:
+            raise GtfsError(f"TransLink GTFS-RT v3 unreachable ({type(e).__name__})") from None
+    cmd = ["curl", "-sS", "--fail", "-m", str(timeout), "-H", f"User-Agent: {USER_AGENT}", url]
+    try:
+        out = subprocess.run(cmd, capture_output=True, timeout=timeout + 1, check=True)
+    except subprocess.SubprocessError as e:
+        raise GtfsError(f"TransLink GTFS-RT v3 unreachable ({type(e).__name__})") from None
+    return out.stdout
+
+
+def _fetch_feed_bytes(endpoint_url: str, api_key: str, ttl_s: float, timeout: float) -> bytes:
+    now = time.time()
+    with _lock:
+        hit = _feed_cache.get(endpoint_url)
+        if hit and now - hit[0] < ttl_s:
+            return hit[1]
+    data = _http_get_bytes(f"{endpoint_url}?apikey={api_key}", timeout=timeout)
+    with _lock:
+        _feed_cache[endpoint_url] = (time.time(), data)
+    return data
+
+
+# ── static GTFS index ─────────────────────────────────────────────────────
+def normalize_route_key(route: str) -> str:
+    s = str(route or "").strip().upper()
+    return s.lstrip("0") or s
+
+
+def _clean_headsign(hs: str) -> str:
+    if "/To " in hs:
+        return hs.split("/To ", 1)[1].strip()
+    if " To " in hs:
+        return hs.split(" To ", 1)[1].strip()
+    return hs.strip()
+
+
+def build_index_from_zip(zip_bytes: bytes) -> dict:
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        stops_rows = csv.DictReader(io.TextIOWrapper(zf.open("stops.txt"), encoding="utf-8-sig"))
+        stops = {
+            r["stop_code"].strip(): [r["stop_id"].strip(), r["stop_name"].strip()]
+            for r in stops_rows
+            if (r.get("stop_code") or "").strip()
+        }
+        routes_rows = csv.DictReader(io.TextIOWrapper(zf.open("routes.txt"), encoding="utf-8-sig"))
+        routes: dict[str, list[str]] = {}
+        for r in routes_rows:
+            short = (r.get("route_short_name") or "").strip().upper()
+            if not short:
+                continue
+            key = normalize_route_key(short)
+            routes.setdefault(key, []).append(r["route_id"].strip())
+        trips_rows = csv.DictReader(io.TextIOWrapper(zf.open("trips.txt"), encoding="utf-8-sig"))
+        headsigns: dict[str, str] = {}
+        for t in trips_rows:
+            k = f"{t['route_id'].strip()}:{(t.get('direction_id') or '0').strip()}"
+            if k not in headsigns and (t.get("trip_headsign") or "").strip():
+                headsigns[k] = _clean_headsign(t["trip_headsign"])
+    return {
+        "built_at": int(time.time()),
+        "stops": stops,
+        "routes": routes,
+        "headsigns": headsigns,
+    }
+
+
+def refresh_index(dest: Path = INDEX_PATH, timeout: float = 30.0) -> dict:
+    zip_bytes = _http_get_bytes(STATIC_ZIP_URL, timeout=timeout)
+    idx = build_index_from_zip(zip_bytes)
+    payload = gzip.compress(json.dumps(idx, separators=(",", ":")).encode("utf-8"))
+    for target in (dest, TMP_INDEX_PATH):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            break
+        except OSError:
+            continue
+    global _index_cache
+    with _lock:
+        _index_cache = idx
+    return idx
+
+
+def load_index() -> dict:
+    global _index_cache
+    with _lock:
+        if _index_cache is not None:
+            return _index_cache
+    for path in (INDEX_PATH, TMP_INDEX_PATH):
+        if path.exists():
+            try:
+                idx = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+                with _lock:
+                    _index_cache = idx
+                return idx
+            except (OSError, ValueError):
+                continue
+    return refresh_index()
+
+
+# ── GTFS-RT v3 parsing ────────────────────────────────────────────────────
+def _parse_stop_time_event(buf: bytes) -> tuple[Optional[int], int]:
+    delay = 0
+    epoch: Optional[int] = None
+    for f, _, v in _decode_fields(buf):
+        if f == 1 and isinstance(v, int):
+            delay = _s32(v)
+        elif f == 2 and isinstance(v, int):
+            epoch = v
+    return epoch, delay
+
+
+def _parse_trip_updates(pb_bytes: bytes, stop_id: str, route_ids: set[str],
+                        headsigns: dict[str, str], bay: Optional[int]) -> tuple[float, list[dict]]:
+    feed_ts = time.time()
+    trips: list[dict] = []
+    for f, _, v in _decode_fields(pb_bytes):
+        if f == 1 and isinstance(v, (bytes, bytearray)):
+            for hf, _, hv in _decode_fields(v):
+                if hf == 3 and isinstance(hv, int):
+                    feed_ts = float(hv)
+        elif f == 2 and isinstance(v, (bytes, bytearray)):
+            tu_bytes = None
+            for ef, _, ev in _decode_fields(v):
+                if ef == 3 and isinstance(ev, (bytes, bytearray)):
+                    tu_bytes = ev
+                    break
+            if not tu_bytes:
+                continue
+            trip_id = ""
+            route_id = ""
+            direction_id = "0"
+            trip_sched_rel = 0
+            stus: list[bytes] = []
+            for tuf, _, tuv in _decode_fields(tu_bytes):
+                if tuf == 1 and isinstance(tuv, (bytes, bytearray)):
+                    for tf, _, tv in _decode_fields(tuv):
+                        if tf == 1:
+                            trip_id = _as_str(tv)
+                        elif tf == 4 and isinstance(tv, int):
+                            trip_sched_rel = tv
+                        elif tf == 5:
+                            route_id = _as_str(tv)
+                        elif tf == 6 and isinstance(tv, int):
+                            direction_id = str(tv)
+                elif tuf == 2 and isinstance(tuv, (bytes, bytearray)):
+                    stus.append(tuv)
+            if route_id not in route_ids:
+                continue
+            for stu in stus:
+                stu_stop_id = ""
+                dep_epoch: Optional[int] = None
+                dep_delay = 0
+                arr_epoch: Optional[int] = None
+                arr_delay = 0
+                stu_sched_rel = 0
+                for sf, _, sv in _decode_fields(stu):
+                    if sf == 4:
+                        stu_stop_id = _as_str(sv)
+                    elif sf == 2 and isinstance(sv, (bytes, bytearray)):
+                        arr_epoch, arr_delay = _parse_stop_time_event(sv)
+                    elif sf == 3 and isinstance(sv, (bytes, bytearray)):
+                        dep_epoch, dep_delay = _parse_stop_time_event(sv)
+                    elif sf == 5 and isinstance(sv, int):
+                        stu_sched_rel = sv
+                if stu_stop_id != stop_id:
+                    continue
+                epoch = dep_epoch if dep_epoch is not None else arr_epoch
+                delay = dep_delay if dep_epoch is not None else arr_delay
+                if epoch is None:
+                    continue
+                cancelled = (trip_sched_rel == 3) or (stu_sched_rel == 1)
+                dt_local = datetime.fromtimestamp(epoch, timezone.utc).astimezone(VANCOUVER_TZ)
+                trips.append({
+                    "ti": trip_id,
+                    "dt": f"{dt_local.hour}:{dt_local.minute:02d}",
+                    "ut": int(epoch),
+                    "dl": int(delay),
+                    "rt": True,
+                    "cs": cancelled,
+                    "ba": bay,
+                    "_dn": headsigns.get(f"{route_id}:{direction_id}", ""),
+                })
+    trips.sort(key=lambda x: x["ut"])
+    return feed_ts, trips
+
+
+def _translated_text(buf: bytes) -> str:
+    for f, _, v in _decode_fields(buf):
+        if f == 1 and isinstance(v, (bytes, bytearray)):
+            for tf, _, tv in _decode_fields(v):
+                if tf == 1:
+                    return _as_str(tv).strip()
+    return ""
+
+
+def _parse_alerts(pb_bytes: bytes, stop_id: str, route_ids: set[str], now: float) -> list[str]:
+    alerts: list[str] = []
+    seen: set[str] = set()
+    for f, _, v in _decode_fields(pb_bytes):
+        if f != 2 or not isinstance(v, (bytes, bytearray)):
+            continue
+        alert_bytes = None
+        for ef, _, ev in _decode_fields(v):
+            if ef == 5 and isinstance(ev, (bytes, bytearray)):
+                alert_bytes = ev
+                break
+        if not alert_bytes:
+            continue
+        periods: list[tuple[int, int]] = []
+        matched = False
+        header = ""
+        for af, _, av in _decode_fields(alert_bytes):
+            if af == 1 and isinstance(av, (bytes, bytearray)):
+                start, end = 0, 0
+                for pf, _, pv in _decode_fields(av):
+                    if pf == 1 and isinstance(pv, int):
+                        start = pv
+                    elif pf == 2 and isinstance(pv, int):
+                        end = pv
+                periods.append((start, end))
+            elif af == 5 and isinstance(av, (bytes, bytearray)):
+                ie_route, ie_stop = "", ""
+                for ief, _, iev in _decode_fields(av):
+                    if ief == 2:
+                        ie_route = _as_str(iev)
+                    elif ief == 5:
+                        ie_stop = _as_str(iev)
+                if (ie_stop and ie_stop == stop_id) or (ie_route and ie_route in route_ids):
+                    matched = True
+            elif af == 10 and isinstance(av, (bytes, bytearray)):
+                header = _translated_text(av)
+        if not matched or not header or header in seen:
+            continue
+        if periods and not any((s == 0 or now >= s) and (e == 0 or now <= e) for s, e in periods):
+            continue
+        seen.add(header)
+        alerts.append(header)
+        if len(alerts) >= 5:
+            break
+    return alerts
+
+
+def fetch_gtfs_rt(stop_code: str, route_short: str, api_key: str,
+                  timeout: float = 8.0) -> tuple[list, float, list[str]]:
+    """Return (raw_stop_list, feed_timestamp, alerts) in translink.normalise() shape."""
+    idx = load_index()
+    stop_info = idx["stops"].get(stop_code)
+    route_ids = set(idx["routes"].get(normalize_route_key(route_short), []))
+    if not stop_info or not route_ids:
+        return [], time.time(), []
+
+    stop_id, stop_name = stop_info
+    bay_m = _BAY_RE.search(stop_name)
+    bay = int(bay_m.group(1)) if bay_m else None
+
+    rt_bytes = _fetch_feed_bytes(RT_URL, api_key, RT_TTL_S, timeout=timeout)
+    feed_ts, trips = _parse_trip_updates(rt_bytes, stop_id, route_ids, idx["headsigns"], bay)
+
+    alerts: list[str] = []
+    try:
+        al_bytes = _fetch_feed_bytes(ALERTS_URL, api_key, ALERTS_TTL_S, timeout=timeout)
+        alerts = _parse_alerts(al_bytes, stop_id, route_ids, now=time.time())
+    except GtfsError:
+        pass  # alerts are best-effort; never block departures
+
+    if not trips:
+        return [], feed_ts, alerts
+
+    dest = trips[0].pop("_dn", "")
+    for t in trips[1:]:
+        t.pop("_dn", None)
+
+    sd = datetime.fromtimestamp(feed_ts, timezone.utc).astimezone(VANCOUVER_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    raw = [{
+        "sc": stop_code,
+        "sn": stop_name,
+        "sd": sd,
+        "r": [{
+            "rs": route_short.upper(),
+            "dn": dest,
+            "t": trips,
+        }],
+    }]
+    return raw, feed_ts, alerts
+
+
+if __name__ == "__main__":
+    import sys
+    if "--refresh-index" in sys.argv:
+        idx = refresh_index()
+        print(f"Refreshed {INDEX_PATH}: {len(idx['stops'])} stops, {len(idx['routes'])} routes")

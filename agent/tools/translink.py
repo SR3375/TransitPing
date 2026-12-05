@@ -8,33 +8,23 @@ House rules (TransitPing-HANDOFF.md):
   * Every time carries a label - live / scheduled / cached - plus as_of.
   * If the feed fails, answer from data/cache/<stop>_<route>.json, labelled cached.
 
-Raw feed (checked by hand 2026-12-05):
-  GET https://getaway.translink.ca/api/gtfs/stop/{stop}/route/{route}/realtimeschedules?querySize=N
-  [{"sc": "60654", "sn": "King George Station @ Bay 1",
-    "sd": "2026-12-05T11:10:22.64",   # TransLink's local wall clock
-    "r": [{"rs": "R1", "dn": "Newton Exchange",
-           "t": [{"ti": "15507747", "dt": "11:12", "ut": 1796494349,
-                  "dl": -38, "rt": true, "cs": false, "ba": 1}]}]}]
-  ut = departure epoch, dl = delay (s), rt = live GPS prediction,
-  cs = cancelled, ba = bay. Unknown stop/route -> HTTP 200 with [].
+Official TransLink GTFS-RT v3 feeds (requires TRANSLINK_API_KEY):
+  GET https://gtfsapi.translink.ca/v3/gtfsrealtime?apikey=<KEY>
+  GET https://gtfsapi.translink.ca/v3/gtfsalerts?apikey=<KEY>
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-import shutil
-import ssl
-import subprocess
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-FEED_URL = ("https://getaway.translink.ca/api/gtfs/stop/{stop}/route/{route}"
-            "/realtimeschedules?querySize={n}")
+from agent.config import load_env
+from agent.tools.gtfs_rt import GtfsError, fetch_gtfs_rt
+
 FETCH_N = 25                 # plan over this many departures, show fewer
 BUFFER_MIN = 5               # aim to arrive at least this early
 CACHE_DIR = Path(__file__).resolve().parents[2] / "data" / "cache"
@@ -117,51 +107,34 @@ def parse_clock(text, now: float, offset_min: int) -> Optional[dict]:
 
 
 # ── feed + cache ──────────────────────────────────────────────────────────
-_use_curl = False  # flips on after the first TLS failure, see _get_json
+def _api_key() -> str:
+    key = (os.environ.get("TRANSLINK_API_KEY") or "").strip()
+    if not key:
+        load_env()
+        key = (os.environ.get("TRANSLINK_API_KEY") or "").strip()
+    return key
 
 
-def _get_json(url: str, headers: dict, timeout: float):
-    """GET + parse JSON. Falls back to the curl binary when Python's TLS is too old.
-
-    macOS's built-in Python 3.9 ships LibreSSL 2.8 (no TLS 1.3) and TransLink
-    only accepts TLS 1.3. curl handles it. On Vercel (Python 3.12, OpenSSL 3)
-    the curl path never runs.
-    """
-    global _use_curl
-    if not _use_curl:
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.URLError as e:
-            if not (isinstance(getattr(e, "reason", None), ssl.SSLError) and shutil.which("curl")):
-                raise
-            _use_curl = True
-    cmd = ["curl", "-sS", "--fail", "-m", str(timeout)]
-    for k, v in headers.items():
-        cmd += ["-H", f"{k}: {v}"]
-    out = subprocess.run(cmd + [url], capture_output=True, timeout=timeout + 1, check=True)
-    return json.loads(out.stdout.decode("utf-8"))
+def fetch_live(stop: str, route: str, n: int = FETCH_N) -> tuple[list, float, list[str]]:
+    """Fetch departures + active alerts from official TransLink GTFS-RT v3."""
+    key = _api_key()
+    if not key:
+        raise FeedError("TRANSLINK_API_KEY is not set")
+    timeout = float(os.environ.get("FEED_TIMEOUT_S") or 8)
+    try:
+        raw, feed_ts, alerts = fetch_gtfs_rt(stop, route, api_key=key, timeout=timeout)
+    except GtfsError as e:
+        raise FeedError(str(e)) from e
+    if raw and n and n > 0:
+        for r in raw[0].get("r") or []:
+            r["t"] = (r.get("t") or [])[:n]
+    return raw, feed_ts, alerts
 
 
 def fetch_raw(stop: str, route: str, n: int = FETCH_N) -> list:
-    """Raw TransLink JSON. [] means no such stop/route (or service over for today)."""
-    headers = {
-        "Referer": os.environ.get("TRANSITLINK_REFERER") or "https://www.translink.ca/",
-        "User-Agent": "TransitPing/0.1",
-        "Accept": "application/json",
-    }
-    timeout = float(os.environ.get("FEED_TIMEOUT_S") or 4)  # keep replies under 5 s
-    try:
-        data = _get_json(FEED_URL.format(stop=stop, route=route, n=n), headers, timeout)
-    except urllib.error.HTTPError as e:
-        raise FeedError(f"TransLink answered HTTP {e.code}") from e
-    except (urllib.error.URLError, OSError, ValueError,
-            subprocess.SubprocessError) as e:  # timeout, DNS, TLS, bad JSON, curl failure
-        raise FeedError(f"TransLink unreachable ({type(e).__name__})") from e
-    if not isinstance(data, list):
-        raise FeedError("TransLink sent an unexpected payload")
-    return data
+    """Raw normalised stop payload. [] means no active departures for stop/route."""
+    raw, _, _ = fetch_live(stop, route, n=n)
+    return raw
 
 
 def cache_path(stop: str, route: str) -> Path:
@@ -186,7 +159,7 @@ def load_cache(stop: str, route: str) -> Optional[dict]:
 
 # ── normalise ─────────────────────────────────────────────────────────────
 def normalise(raw: list, route: str, fetched_at: float, now: float,
-              cached: bool = False) -> dict:
+              cached: bool = False, alerts: Optional[list[str]] = None) -> dict:
     stop = raw[0]
     offset = utc_offset_min(stop, fetched_at)
     trips = []
@@ -220,11 +193,13 @@ def normalise(raw: list, route: str, fetched_at: float, now: float,
         "stop_name": str(stop.get("sn") or ""),
         "route": route,
         "source": "cache" if cached else "translink",
+        "feed": "cache" if cached else "gtfs-rt-v3",
         "as_of": datetime.fromtimestamp(fetched_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "as_of_local": clock(fetched_at, offset),
         "age_min": max(0, int((now - fetched_at) // 60)),
         "utc_offset_min": offset,
         "simulated": False,
+        "alerts": list(alerts or []),
         "trips": trips,
     }
 
@@ -333,8 +308,10 @@ def summarise(result: dict) -> str:
         src = (f"Source: cached TransLink timetable captured {result['as_of_local']} "
                f"({result['age_min']} min old). Live feed unreachable, so nothing here is live.")
     else:
-        src = f"Source: TransLink, as of {result['as_of_local']}."
+        src = f"Source: TransLink GTFS-RT v3, as of {result['as_of_local']}."
     text = f"{head}: {body}. {src}"
+    if result.get("alerts"):
+        text += f" Alert: {result['alerts'][0]}"
     p = result.get("plan") or {}
     rec = p.get("recommended")
     if rec:
@@ -383,11 +360,14 @@ def get_departures(stop, route, n: int = 6, *, arrive_by=None, ride_min=None,
     if allow_cache is None:
         allow_cache = _flag("OFFLINE_FALLBACK", True)
     try:
-        raw = fetch_raw(stop, route)
+        raw, feed_ts, alerts = fetch_live(stop, route)
         if not raw:
-            return _fail("not_found", f"TransLink lists no route {route} departures at stop {stop}. "
-                                      "The stop number or route may be wrong, or service has ended for today.")
-        result = normalise(raw, route, fetched_at=now, now=now)
+            msg = (f"TransLink GTFS-RT v3 lists no active route {route} departures at stop {stop}. "
+                   "The stop number or route may be wrong, or no bus is currently dispatched.")
+            if alerts:
+                msg += f" Alert: {alerts[0]}"
+            return _fail("not_found", msg)
+        result = normalise(raw, route, fetched_at=feed_ts, now=now, alerts=alerts)
     except FeedError as e:
         cached = load_cache(stop, route) if allow_cache else None
         if not cached:

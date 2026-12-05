@@ -48,6 +48,9 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
 .banner.err { display: block; background: color-mix(in srgb, var(--sim) 10%, transparent); color: var(--sim); }
 .src { margin-top: 12px; font-size: 14px; color: var(--muted); }
 .src b { color: var(--ink); font-weight: 600; }
+.alerts { margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13px;
+          background: color-mix(in srgb, var(--cached) 12%, transparent); color: var(--cached); }
+.alerts[hidden] { display: none; }
 #qr { background: #fff; padding: 8px; border-radius: 8px; margin: 8px 0; width: max-content; }
 #log { font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap;
        max-height: 240px; overflow: auto; color: var(--muted); margin-top: 6px; }
@@ -77,6 +80,7 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
       <div class="stop" id="stopName">Loading…</div>
       <div class="sub" id="routeLine"></div>
       <table><tbody id="rows"></tbody></table>
+      <div class="alerts" id="alerts" hidden></div>
       <div class="src" id="src"></div>
     </section>
     <aside class="card" id="qrCard" hidden>
@@ -143,6 +147,8 @@ function render(d) {
     $('stopName').textContent = 'Stop ' + state.stop;
     $('routeLine').textContent = 'Route ' + state.route;
     $('rows').innerHTML = '';
+    $('alerts').hidden = true;
+    $('alerts').textContent = '';
     $('src').textContent = '';
     return;
   }
@@ -166,15 +172,19 @@ function render(d) {
       <td class="in">${esc(when)}</td>
       <td class="badge-cell"><span class="badge b-${esc(cls)}">${esc(word)}</span></td></tr>`;
   }).join('') || '<tr><td colspan="3" class="sub">No upcoming departures listed.</td></tr>';
+  const alerts = Array.isArray(d.alerts) ? d.alerts : [];
+  $('alerts').hidden = !alerts.length;
+  $('alerts').textContent = alerts.length ? 'TransLink alert: ' + alerts.join(' · ') : '';
   tick();
 }
 
 function tick() {
   if (!last) return;
   const ago = Math.round((Date.now() - fetchedAt) / 1000);
+  const label = last.feed === 'gtfs-rt-v3' ? 'TransLink GTFS-RT v3' : 'TransLink realtime';
   const src = last.source === 'cache'
     ? `Source: <b>cached TransLink timetable</b> (captured ${esc(last.as_of_local)})`
-    : `Source: <b>TransLink realtime</b> · as of ${esc(last.as_of_local)}`;
+    : `Source: <b>${label}</b> · as of ${esc(last.as_of_local)}`;
   $('src').innerHTML = `${src} · refreshed ${ago}s ago`;
 }
 
