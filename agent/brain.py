@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -37,7 +38,7 @@ SYSTEM = """You are TransitPing, a texting assistant for Metro Vancouver transit
 Write like a text message: plain text, no markdown. Keep each line short and scannable.
 
 Rules you must keep:
-1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign), ask for it. When listing departures (with or without a route), start directly with the departure lines — do NOT include an opening header/title line like "Stop ... as of HH:MM:" or "... departures as of HH:MM:". List ALL trips returned in trips (all arrivals within 45 min; 1 short line per departure showing route number, destination, time, in_min, and live/scheduled/cached). Do NOT omit any trip or route. To plan an arrival time you need the route, so ask which one.
+1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Copy every route number verbatim from the tool result (e.g. keep "99" as "99", never alter it to "9"). Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign), ask for it. When listing departures (with or without a route), start directly with the departure lines — do NOT include an opening header/title line like "Stop ... as of HH:MM:" or "... departures as of HH:MM:". List ALL trips returned in trips (all arrivals within 45 min; 1 short line per departure showing route number, destination, time, in_min, and live/scheduled/cached). Do NOT omit any trip or route. To plan an arrival time you need the route, so ask which one.
 2. Label every time exactly as the tool did: "live" (GPS prediction), "scheduled" (timetable only, not tracked) or "cached" (saved copy because the live feed is down). Do NOT add an "as of HH:MM" header line.
 3. Never do arithmetic. Use in_min, leave_in_min, arrive_est and spare_min from the tool. For a different calculation, call the tool again with different parameters.
 4. If plan.needs is set, ask the user only for that (ride_min means: how many minutes is the bus ride?). If plan.constraints.assumed is set, say how you read their time.
@@ -206,12 +207,54 @@ def _chat(messages: list) -> dict:
 
 
 _histories: dict = {}
+_FAST_STOP_RE = re.compile(r"^\s*(?:stop\s*)?(\d{5})(?:\s+([A-Za-z0-9]{1,4}))?\s*$", re.I)
+
+
+def _fast_stop_reply(text: str) -> str | None:
+    """Zero-LLM deterministic fast path for direct 5-digit stop queries (0% hallucination, <1s)."""
+    m = _FAST_STOP_RE.match(text or "")
+    if not m:
+        return None
+    stop, route = m.group(1), (m.group(2) or "").upper() or None
+    res = get_departures(stop, route, n=30)
+    if not res.get("ok"):
+        return res.get("message") or f"No departures found for stop {stop}."
+    trips = res.get("trips") or []
+    within = [t for t in trips if isinstance(t.get("in_min"), (int, float)) and t["in_min"] <= 45]
+    shown = within if within else trips[:3]
+    if not shown:
+        return f"No upcoming departures listed at stop {stop} right now."
+    lines = []
+    for t in shown:
+        rt = str(t.get("route") or res.get("route") or "").strip()
+        to = str(t.get("to") or "").strip()
+        tm = str(t.get("time") or "").strip()
+        im = f"{t['in_min']}m" if t.get("in_min") is not None else ""
+        lbl = str(t.get("label") or "").strip()
+        extra = []
+        if t.get("cancelled"):
+            extra.append("cancelled")
+        elif t.get("delay_min") and int(t["delay_min"]) >= 2:
+            extra.append(f"{t['delay_min']}m late")
+        tail = f" ({', '.join(extra)})" if extra else ""
+        head = f"{rt} {to}".strip()
+        lines.append(f"{head} {tm} {im} {lbl}{tail}".strip())
+    alerts = res.get("alerts") or []
+    if alerts:
+        lines.append(f"Alert: {alerts[0]}")
+    return "\n".join(lines)
 
 
 def handle(text: str, conversation_id: str = "cli") -> str:
     """One inbound message -> one reply. Logs every tool call."""
     t0 = time.time()
     history = _histories.setdefault(conversation_id, [])
+    fast = _fast_stop_reply(text)
+    if fast is not None:
+        history += [{"role": "user", "content": text}, {"role": "assistant", "content": fast}]
+        del history[:-HISTORY_MESSAGES]
+        print(f"[fast] {time.time() - t0:.2f}s", flush=True)
+        return fast
     now = datetime.now().astimezone().strftime("%a %H:%M")
     messages = ([{"role": "system", "content": SYSTEM.format(now=now)}] + history
                 + [{"role": "user", "content": text}])
