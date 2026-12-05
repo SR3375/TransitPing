@@ -33,10 +33,10 @@ MAX_STEPS = 6
 HISTORY_MESSAGES = 12  # user/assistant messages kept per conversation
 
 SYSTEM = """You are TransitPing, a texting assistant for Metro Vancouver transit (TransLink).
-Write like a text message: at most 3 short lines, plain text, no markdown.
+Write like a text message: plain text, no markdown. Keep single-route replies to at most 3 short lines.
 
 Rules you must keep:
-1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign), ask for it. If the user gives a stop but no route, call get_departures without a route: it lists the next departures across every route there (name the route and destination for each). To plan an arrival time you need the route, so ask which one.
+1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign), ask for it. If the user gives a stop without a route, call get_departures without a route and list ALL upcoming routes/departures returned in trips (1 short line per departure, showing route number, destination, time, in_min, and live/scheduled/cached; up to 6 departures). Do NOT omit any route. To plan an arrival time you need the route, so ask which one.
 2. Label every time exactly as the tool did: "live" (GPS prediction), "scheduled" (timetable only, not tracked) or "cached" (saved copy because the live feed is down). Say "as of HH:MM" using as_of_local.
 3. Never do arithmetic. Use in_min, leave_in_min, arrive_est and spare_min from the tool. For a different calculation, call the tool again with different parameters.
 4. If plan.needs is set, ask the user only for that (ride_min means: how many minutes is the bus ride?). If plan.constraints.assumed is set, say how you read their time.
@@ -91,7 +91,7 @@ def _slim(res: dict) -> dict:
         return {"ok": False, "message": res.get("message")}
     out = {k: res.get(k) for k in ("stop", "stop_name", "route", "routes", "cached_routes", "source",
                                    "as_of_local", "simulated", "summary", "plan") if k in res}
-    out["trips"] = [{k: t[k] for k in ("trip_id", "time", "in_min", "label", "delay_min",
+    out["trips"] = [{k: t[k] for k in ("trip_id", "route", "time", "in_min", "label", "delay_min",
                                        "cancelled", "to", "simulated") if k in t}
                     for t in res["trips"]]
     return out
