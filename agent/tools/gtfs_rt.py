@@ -411,6 +411,50 @@ def fetch_gtfs_rt(stop_code: str, route_short: str, api_key: str,
     return raw, feed_ts, alerts
 
 
+def fetch_gtfs_rt_routes(stop_code: str, api_key: str, timeout: float = 8.0) -> list[str]:
+    """Return sorted route short names with active GTFS-RT v3 departures at stop_code."""
+    idx = load_index()
+    stop_info = idx["stops"].get(stop_code)
+    if not stop_info:
+        return []
+    stop_id = stop_info[0]
+    rid_to_short: dict[str, str] = {}
+    for short, rids in idx["routes"].items():
+        for rid in rids:
+            rid_to_short[rid] = short
+
+    rt_bytes = _fetch_feed_bytes(RT_URL, api_key, RT_TTL_S, timeout=timeout)
+    found: set[str] = set()
+    for f, _, v in _decode_fields(rt_bytes):
+        if f != 2 or not isinstance(v, (bytes, bytearray)):
+            continue
+        tu_bytes = None
+        for ef, _, ev in _decode_fields(v):
+            if ef == 3 and isinstance(ev, (bytes, bytearray)):
+                tu_bytes = ev
+                break
+        if not tu_bytes:
+            continue
+        route_id = ""
+        hits_stop = False
+        for tuf, _, tuv in _decode_fields(tu_bytes):
+            if tuf == 1 and isinstance(tuv, (bytes, bytearray)):
+                for tf, _, tv in _decode_fields(tuv):
+                    if tf == 5:
+                        route_id = _as_str(tv)
+                        break
+            elif tuf == 2 and isinstance(tuv, (bytes, bytearray)):
+                for sf, _, sv in _decode_fields(tuv):
+                    if sf == 4 and _as_str(sv) == stop_id:
+                        hits_stop = True
+                        break
+            if hits_stop and route_id:
+                break
+        if hits_stop and route_id in rid_to_short:
+            found.add(rid_to_short[route_id])
+    return sorted(found)
+
+
 if __name__ == "__main__":
     import sys
     if "--refresh-index" in sys.argv:

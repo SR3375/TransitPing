@@ -33,7 +33,7 @@ SYSTEM = """You are TransitPing, a texting assistant for Metro Vancouver transit
 Write like a text message: at most 3 short lines, plain text, no markdown.
 
 Rules you must keep:
-1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign) or the route, ask for it.
+1. Only state departure times, stops and routes that came from a get_departures result in this conversation. Never invent or guess a stop number. If you don't have the 5-digit stop number (printed on the bus-stop sign), ask for it. If the user gives a stop but no route, call get_departures without a route: it lists the next departures across every route there (name the route and destination for each). To plan an arrival time you need the route, so ask which one.
 2. Label every time exactly as the tool did: "live" (GPS prediction), "scheduled" (timetable only, not tracked) or "cached" (saved copy because the live feed is down). Say "as of HH:MM" using as_of_local.
 3. Never do arithmetic. Use in_min, leave_in_min, arrive_est and spare_min from the tool. For a different calculation, call the tool again with different parameters.
 4. If plan.needs is set, ask the user only for that (ride_min means: how many minutes is the bus ride?). If plan.constraints.assumed is set, say how you read their time.
@@ -56,9 +56,11 @@ TOOLS = [
                         "departure, a live/scheduled/cached label, cancellation state, and a computed "
                         "plan (recommended departure, leave_in_min, arrive_est, spare_min)."),
         "parameters": {"type": "object", "properties": {
-            "stop": _STOP, "route": _ROUTE, "arrive_by": _ARRIVE, "ride_min": _RIDE, "walk_min": _WALK,
+            "stop": _STOP,
+            "route": {"type": "string", "description": "Route short name, e.g. R1, 99, 25. Leave it out to list every route at the stop."},
+            "arrive_by": _ARRIVE, "ride_min": _RIDE, "walk_min": _WALK,
             "not_before": {"type": "string", "description": "Earliest acceptable departure, HH:MM (e.g. after 'too early')."},
-        }, "required": ["stop", "route"]}}},
+        }, "required": ["stop"]}}},
     {"type": "function", "function": {
         "name": "watch_trip",
         "description": ("Keep watching one departure and text the user a new plan if it is cancelled "
@@ -75,8 +77,8 @@ def _slim(res: dict) -> dict:
     """What the model sees: labels and minutes, no raw epochs to do sums with."""
     if not res.get("ok"):
         return {"ok": False, "message": res.get("message")}
-    out = {k: res.get(k) for k in ("stop", "stop_name", "route", "source", "as_of_local",
-                                   "simulated", "summary", "plan")}
+    out = {k: res.get(k) for k in ("stop", "stop_name", "route", "routes", "cached_routes", "source",
+                                   "as_of_local", "simulated", "summary", "plan") if k in res}
     out["trips"] = [{k: t[k] for k in ("trip_id", "time", "in_min", "label", "delay_min",
                                        "cancelled", "to", "simulated") if k in t}
                     for t in res["trips"]]
@@ -85,8 +87,8 @@ def _slim(res: dict) -> dict:
 
 def _get_departures(ctx: dict, stop=None, route=None, arrive_by=None, ride_min=None,
                     walk_min=None, not_before=None, **_) -> dict:
-    return _slim(get_departures(stop, route, n=6, arrive_by=arrive_by, ride_min=ride_min,
-                                walk_min=walk_min, not_before=not_before))
+    return _slim(get_departures(stop, route, n=6 if route else 8, arrive_by=arrive_by,
+                                ride_min=ride_min, walk_min=walk_min, not_before=not_before))
 
 
 def _watch_trip(ctx: dict, stop=None, route=None, trip_id=None, arrive_by=None,

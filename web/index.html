@@ -23,7 +23,7 @@ h1 span { color: var(--accent); }
 .tag { color: var(--muted); font-size: 14px; }
 form { display: flex; gap: 8px; margin: 16px 0 4px; flex-wrap: wrap; }
 input { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
-        padding: 8px 10px; font: inherit; width: 120px; }
+        padding: 8px 10px; font: inherit; width: 140px; }
 button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 16px;
          font: inherit; font-weight: 600; cursor: pointer; }
 .grid { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: start; }
@@ -36,6 +36,9 @@ td { padding: 10px 4px; border-top: 1px solid var(--line); font-variant-numeric:
 td.time { font-size: 24px; font-weight: 650; width: 92px; }
 td.in { color: var(--muted); }
 td.badge-cell { text-align: right; }
+.rt { display: inline-block; min-width: 38px; text-align: center; font-weight: 700; font-size: 13px;
+      color: var(--accent); border: 1.5px solid currentColor; border-radius: 6px; padding: 0 5px; margin-right: 6px; }
+.dest { color: var(--ink); }
 .badge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .05em; padding: 2px 9px;
          border-radius: 999px; border: 1.5px solid currentColor; text-transform: uppercase; }
 .b-live { color: var(--live); } .b-scheduled { color: var(--sched); }
@@ -46,6 +49,7 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
 .banner.sim { display: block; background: color-mix(in srgb, var(--sim) 14%, transparent); color: var(--sim); }
 .banner.cache { display: block; background: color-mix(in srgb, var(--cached) 14%, transparent); color: var(--cached); }
 .banner.err { display: block; background: color-mix(in srgb, var(--sim) 10%, transparent); color: var(--sim); }
+.banner.hint { display: block; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .src { margin-top: 12px; font-size: 14px; color: var(--muted); }
 .src b { color: var(--ink); font-weight: 600; }
 .alerts { margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13px;
@@ -56,7 +60,8 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
        max-height: 240px; overflow: auto; color: var(--muted); margin-top: 6px; }
 @media (max-width: 600px) {
   .grid { grid-template-columns: 1fr; }
-  td.time { font-size: 20px; width: 72px; }
+  td.time { font-size: 20px; width: 66px; }
+  .badge { font-size: 10px; padding: 1px 6px; letter-spacing: .03em; }
 }
 </style>
 </head>
@@ -69,7 +74,7 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
 
   <form id="f">
     <input id="stop" inputmode="numeric" placeholder="Stop #" aria-label="Stop number">
-    <input id="route" placeholder="Route" aria-label="Route">
+    <input id="route" placeholder="Route (optional)" aria-label="Route, optional">
     <button>Show</button>
   </form>
 
@@ -97,13 +102,22 @@ tr.cancelled td.in { color: var(--sim); font-weight: 600; }
 </main>
 
 <script>
-// URL options: ?stop=60654&route=R1  ·  ?simulate=1 (demo, labelled)  ·  ?tel=+1604... (QR to text the agent)
+// URL options: ?stop=60654 (all routes) · &route=R1 · &simulate=1 (demo, labelled) · &tel=+1604... (QR)
+// No parameters at all shows stop 60654, route R1.
 const qs = new URLSearchParams(location.search);
+
+// URLSearchParams reads '+' as a space, which would eat a phone number's country code.
+function rawParam(name) {
+  const m = location.search.match(new RegExp('[?&]' + name + '=([^&]*)'));
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+}
+
 const state = {
-  stop: qs.get('stop') || '60654',
-  route: (qs.get('route') || 'R1').toUpperCase(),
+  stop: (qs.get('stop') ?? '60654').trim(),
+  route: (qs.get('route') ?? (qs.has('stop') ? '' : 'R1')).trim().toUpperCase(),
   simulate: qs.get('simulate') === '1',
-  tel: qs.get('tel') || '',
+  tel: rawParam('tel').trim(),
 };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -117,7 +131,7 @@ $('f').addEventListener('submit', (e) => {
   state.route = $('route').value.trim().toUpperCase();
   const u = new URL(location.href);
   u.searchParams.set('stop', state.stop);
-  u.searchParams.set('route', state.route);
+  if (state.route) u.searchParams.set('route', state.route); else u.searchParams.delete('route');
   history.replaceState(null, '', u);
   load();
   drawQr();
@@ -129,8 +143,24 @@ function banner(kind, text) {
   b.textContent = text || '';
 }
 
+function clearBoard(title, subtitle) {
+  last = null;
+  $('stopName').textContent = title;
+  $('routeLine').textContent = subtitle;
+  $('rows').innerHTML = '';
+  $('alerts').hidden = true;
+  $('alerts').textContent = '';
+  $('src').textContent = '';
+}
+
 async function load() {
-  const p = new URLSearchParams({ stop: state.stop, route: state.route, n: '6' });
+  if (!state.stop) {
+    banner('hint', 'Enter a 5-digit stop number. It is printed on the bus-stop sign.');
+    clearBoard('No stop selected', 'Route is optional: leave it empty to see every route at the stop.');
+    return;
+  }
+  const p = new URLSearchParams({ stop: state.stop, n: state.route ? '6' : '10' });
+  if (state.route) p.set('route', state.route);
   if (state.simulate) p.set('simulate', '1');
   try {
     const r = await fetch('/api/transit?' + p, { cache: 'no-store' });
@@ -142,34 +172,33 @@ async function load() {
 
 function render(d) {
   if (!d.ok) {
-    last = null;
     banner('err', d.message || 'No data.');
-    $('stopName').textContent = 'Stop ' + state.stop;
-    $('routeLine').textContent = 'Route ' + state.route;
-    $('rows').innerHTML = '';
-    $('alerts').hidden = true;
-    $('alerts').textContent = '';
-    $('src').textContent = '';
+    clearBoard('Stop ' + state.stop, state.route ? 'Route ' + state.route : 'All routes');
     return;
   }
   last = d;
   fetchedAt = Date.now();
+  const multi = !d.route;
   if (d.simulated) banner('sim', 'SIMULATED disruption for the demo, not real TransLink data.');
   else if (d.source === 'cache') banner('cache', `Live feed unreachable. Showing the cached timetable captured at ${d.as_of_local}; nothing here is live.`);
+  else if (d.source === 'mixed') banner('cache', `Live feed unreachable for route ${(d.cached_routes || []).join(', ')}; those rows are from a cached timetable.`);
   else banner('', '');
 
-  $('stopName').textContent = `${d.stop_name} · stop ${d.stop}`;
+  $('stopName').textContent = `${d.stop_name || 'Stop ' + d.stop} · stop ${d.stop}`;
   const to = (d.trips[0] && d.trips[0].to) || '';
-  $('routeLine').textContent = `Route ${d.route}${to ? ' → ' + to : ''}`;
+  $('routeLine').textContent = multi
+    ? `All routes here: ${(d.routes || []).join(' · ')}`
+    : `Route ${d.route}${to ? ' → ' + to : ''}`;
   $('rows').innerHTML = d.trips.map((t) => {
     const cls = t.simulated ? 'sim' : t.label;
     const word = t.simulated ? 'simulated' : t.label;
     let when = t.cancelled ? 'cancelled' : (t.in_min === 0 ? 'due now' : `in ${t.in_min} min`);
     if (!t.cancelled && t.live && t.delay_min > 0) when += ` · ${t.delay_min} min late`;
     if (!t.cancelled && t.live && t.delay_min < 0) when += ` · ${-t.delay_min} min early`;
+    const who = multi ? `<div><span class="rt">${esc(t.route)}</span><span class="dest">${esc(t.to)}</span></div>` : '';
     return `<tr class="${t.cancelled ? 'cancelled' : ''}">
       <td class="time">${esc(t.time)}</td>
-      <td class="in">${esc(when)}</td>
+      <td class="in">${who}<div>${esc(when)}</div></td>
       <td class="badge-cell"><span class="badge b-${esc(cls)}">${esc(word)}</span></td></tr>`;
   }).join('') || '<tr><td colspan="3" class="sub">No upcoming departures listed.</td></tr>';
   const alerts = Array.isArray(d.alerts) ? d.alerts : [];
@@ -188,14 +217,17 @@ function tick() {
   $('src').innerHTML = `${src} · refreshed ${ago}s ago`;
 }
 
-// QR to text the agent: only when ?tel= is given.
+// QR to text the agent: only when ?tel= is given (keep the '+': write it as + or %2B).
 function drawQr() {
   if (!state.tel) return;
-  const body = `When is the next ${state.route} at stop ${state.stop}?`;
+  const body = state.route
+    ? `When is the next ${state.route} at stop ${state.stop}?`
+    : `When is the next bus at stop ${state.stop}?`;
   const href = `sms:${state.tel}?&body=${encodeURIComponent(body)}`;
   const go = () => {
     $('qr').innerHTML = '';
     new QRCode($('qr'), { text: href, width: 148, height: 148 });
+    $('qr').title = href;
     $('qrText').textContent = state.tel;
     $('qrCard').hidden = false;
   };

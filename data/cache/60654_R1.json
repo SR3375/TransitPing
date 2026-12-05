@@ -1,7 +1,7 @@
 {
  "stop": "60654",
  "route": "R1",
- "captured_at": 1796495133,
+ "captured_at": 1796496818,
  "raw": [
   {
    "id": "12916",
@@ -10,8 +10,8 @@
    "la": 49.182375,
    "lo": -122.845721,
    "wc": 1,
-   "sd": "2026-12-05T11:25:34.7762204",
-   "lu": 1796495130,
+   "sd": "2026-12-05T11:53:39.583389",
+   "lu": 1796496810,
    "r": [
     {
      "ri": "37808",
@@ -23,12 +23,12 @@
      "rt": 3,
      "t": [
       {
-       "ti": "15507748",
+       "ti": "15507750",
        "th": "R1 King George Blvd/To Newton Exchange",
-       "dt": "11:29",
-       "ut": 1796495368,
-       "dl": 141,
-       "vi": "18010",
+       "dt": "11:58",
+       "ut": 1796497115,
+       "dl": 88,
+       "vi": "18017",
        "po": false,
        "do": false,
        "no": false,
@@ -37,36 +37,6 @@
        "tc": false,
        "cs": false,
        "rt": true
-      },
-      {
-       "ti": "15507749",
-       "th": "R1 King George Blvd/To Newton Exchange",
-       "dt": "11:42",
-       "ut": 1796496127,
-       "dl": 0,
-       "po": false,
-       "do": false,
-       "no": false,
-       "ba": 1,
-       "tp": false,
-       "tc": false,
-       "cs": false,
-       "rt": false
-      },
-      {
-       "ti": "15507750",
-       "th": "R1 King George Blvd/To Newton Exchange",
-       "dt": "11:57",
-       "ut": 1796497027,
-       "dl": 0,
-       "po": false,
-       "do": false,
-       "no": false,
-       "ba": 1,
-       "tp": false,
-       "tc": false,
-       "cs": false,
-       "rt": false
       },
       {
        "ti": "15507751",
@@ -613,6 +583,36 @@
        "th": "R1 King George Blvd/To Newton Exchange",
        "dt": "18:56",
        "ut": 1796522167,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15507795",
+       "th": "R1 King George Blvd/To Newton Exchange",
+       "dt": "19:06",
+       "ut": 1796522767,
+       "dl": 0,
+       "po": false,
+       "do": false,
+       "no": false,
+       "ba": 1,
+       "tp": false,
+       "tc": false,
+       "cs": false,
+       "rt": false
+      },
+      {
+       "ti": "15507796",
+       "th": "R1 King George Blvd/To Newton Exchange",
+       "dt": "19:17",
+       "ut": 1796523427,
        "dl": 0,
        "po": false,
        "do": false,

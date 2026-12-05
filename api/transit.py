@@ -1,12 +1,13 @@
 """/api/transit - real-time TransLink departures (Vercel Python function, stdlib only).
 
-GET  /api/transit?stop=60654&route=R1
+GET  /api/transit?stop=60654               every route at the stop, soonest first
+GET  /api/transit?stop=60654&route=R1      one route, plus a computed plan
      optional: arrive_by=12:30  ride_min=20  walk_min=4  not_before=11:45  n=6  simulate=1
 POST /api/transit  {"input": {"stop": "60654", "route": "R1", ...}}   <- Keiki webhook tool
      (a bare {"stop": ..., "route": ...} body works too)
 
 Answers 200 with {"ok": false, "message": ...} for wrong stops/routes so an agent
-can relay the message; 400 only when stop or route is missing.
+can relay the message; 400 only when stop is missing.
 """
 import json
 import os
@@ -27,12 +28,12 @@ PARAMS = ("stop", "route", "n", "arrive_by", "ride_min", "walk_min",
 def respond(params: dict):
     """(status, body) for already-parsed parameters."""
     p = {k: params[k] for k in PARAMS if params.get(k) not in (None, "")}
-    if "stop" not in p or "route" not in p:
+    if "stop" not in p:
         return 400, {"ok": False, "error": "missing_params",
-                     "message": "stop and route are required",
-                     "example": "/api/transit?stop=60654&route=R1"}
+                     "message": "stop is required (route is optional)",
+                     "example": "/api/transit?stop=60654 or /api/transit?stop=60654&route=R1"}
     body = get_departures(
-        p["stop"], p["route"], n=p.get("n", 6),
+        p["stop"], p.get("route"), n=p.get("n", 6 if p.get("route") else 10),
         arrive_by=p.get("arrive_by"), ride_min=p.get("ride_min"),
         walk_min=p.get("walk_min"), not_before=p.get("not_before"),
         exclude_trip=p.get("exclude_trip"),
