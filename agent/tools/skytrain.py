@@ -437,7 +437,7 @@ def get_station_departures(
         for svc in next_sids:
             for key, mins_list in st_sched.get(svc, {}).items():
                 line, dest = key.split("|", 1)
-                for m in mins_list[:4]:
+                for m in mins_list[:int(n)]:
                     diff = (m + 1440) - now_min
                     if diff >= 0:
                         candidates.append((diff, _fmt_gtfs_min(m), line, dest))
