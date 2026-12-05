@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import threading
+import time
 import zipfile
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -278,6 +279,7 @@ def fetch_skytrain_alerts(api_key: Optional[str] = None, timeout: float = 8.0) -
 
     by_line: dict[str, list[str]] = {k: [] for k in SKYTRAIN_LINES}
     seen: dict[str, set[str]] = {k: set() for k in SKYTRAIN_LINES}
+    now_ts = time.time()
 
     for fn, wt, val in gtfs_rt._decode_fields(al_bytes):
         if fn != 2 or wt != 2:
@@ -286,10 +288,19 @@ def fetch_skytrain_alerts(api_key: Optional[str] = None, timeout: float = 8.0) -
             if efn != 5 or ewt != 2:
                 continue
             rids: set[str] = set()
+            periods: list[tuple[Optional[int], Optional[int]]] = []
             hdr = ""
             desc = ""
             for afn, awt, aval in gtfs_rt._decode_fields(eval_):
-                if afn == 5 and awt == 2:
+                if afn == 1 and awt == 2:
+                    st = en = None
+                    for pfn, pwt, pval in gtfs_rt._decode_fields(aval):
+                        if pfn == 1 and pwt == 0:
+                            st = pval
+                        elif pfn == 2 and pwt == 0:
+                            en = pval
+                    periods.append((st, en))
+                elif afn == 5 and awt == 2:
                     for ifn, iwt, ival in gtfs_rt._decode_fields(aval):
                         if ifn == 2 and iwt == 2:
                             rids.add(gtfs_rt._as_str(ival))
@@ -297,6 +308,8 @@ def fetch_skytrain_alerts(api_key: Optional[str] = None, timeout: float = 8.0) -
                     hdr = gtfs_rt._translated_text(aval)
                 elif afn == 11 and awt == 2:
                     desc = gtfs_rt._translated_text(aval)
+            if periods and not any((s is None or s <= now_ts) and (e is None or now_ts <= e) for s, e in periods):
+                continue
             text = (hdr or desc).strip()
             if not text:
                 continue
