@@ -24,7 +24,7 @@ from agent.config import load_env
 load_env()
 
 from agent import watcher  # noqa: E402
-from agent.tools.gtfs_rt import find_nearby_stops, geocode_metro_vancouver, search_stops
+from agent.tools.gtfs_rt import find_nearby_stops, geocode_metro_vancouver, plan_route, search_stops
 from agent.tools.skytrain import get_network, get_station_departures  # noqa: E402
 from agent.tools.translink import get_departures  # noqa: E402
 
@@ -49,6 +49,7 @@ Rules you must keep:
 9. For SkyTrain (Expo, Millennium, Canada Line) schedules or service alerts, call get_skytrain (omit station first to get all 54 station IDs and live per-line alerts; pass station ID for scheduled departures). If the user asks about a BUS or bus route at a station (e.g. "bus 106 at Edmonds Station"), call search_stops(query, route) + get_departures — NOT get_skytrain.
 10. When the user shares a location (lat/lon, Apple Maps pin, street address, or landmark) or asks for the nearest bus stop, call find_nearby_stops first, then IMMEDIATELY call get_departures for the closest stop (if it has no upcoming departures, try the next closest stop). Start your reply with the closest stop (stop number, name, walking distance/minutes) followed by its upcoming departures within 45 min.
 11. Use your own judgment first when interpreting natural-language stop names, Chinese/English names, typos, or joined words (e.g. normalize "bay2" -> "Bay 2", "国王乔治站2号站台" -> "King George Station Bay 2", "UBC 99" -> query="UBC Exchange", route="99") before calling search_stops. If a specific search_stops query returns no match, AUTOMATICALLY retry once with a broader station/street name (e.g. drop "Bay 2" and search "King George Station", then inspect the returned stops and their `routes` list to pick the exact bay yourself), or call find_nearby_stops(query=...) for landmarks/addresses. If multiple bays match with serves_route (e.g. two directions at a station), call get_departures for up to 3 matched bays and label each section with its 5-digit stop number and bay/stop name (e.g. "52771 Edmonds Station @ Bay 4").
+12. When the user asks which bus/route to take to a destination (e.g. "how do I get to Kitsilano", "which bus best suits me to go to UBC"), ALWAYS call plan_route first (using their shared location or origin from conversation + normalized destination name). Then call get_departures for the top 2–3 recommended direct routes at their exact boarding_stop(s). Reply concisely with ONLY the best 1–3 route recommendations (route, 5-digit boarding stop & name, walk_min, and next 1–2 departures) — do NOT dump unrelated routes or wrong-direction stops. If plan_route finds no direct bus, recommend a practical SkyTrain + bus transfer using your transit knowledge and get_skytrain.
 Current local time: {now}."""
 
 _STOP = {"type": "string", "description": "5-digit TransLink stop number from the bus-stop sign, e.g. 60654. Only a number the user gave or a tool result showed."}
@@ -106,6 +107,18 @@ TOOLS = [
             "route": {"type": "string", "description": "Optional bus route number (e.g. '106', 'R1', '99') to identify the exact bay serving that route."},
             "limit": {"type": "integer", "description": "Max stops to return (default 8)."},
         }, "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "plan_route",
+        "description": ("Find the best direct TransLink bus route(s) and direction-matched 5-digit boarding "
+                        "stop(s) from an origin (shared location, address, or stop) to a destination "
+                        "(neighbourhood, landmark, station, or address) in Metro Vancouver."),
+        "parameters": {"type": "object", "properties": {
+            "origin": {"type": "string", "description": "Origin address, landmark, or 5-digit stop number (optional if origin_lat/origin_lon provided)."},
+            "destination": {"type": "string", "description": "Destination neighbourhood, landmark, station, or address in Metro Vancouver, e.g. 'Kitsilano, Vancouver'."},
+            "origin_lat": {"type": "number", "description": "Origin latitude if known from shared location."},
+            "origin_lon": {"type": "number", "description": "Origin longitude if known from shared location."},
+            "limit": {"type": "integer", "description": "Max direct route options to return (default 5)."},
+        }, "required": ["destination"]}}},
 ]
 
 
@@ -188,12 +201,23 @@ def _search_stops(ctx: dict, query=None, route=None, limit=8, **_) -> dict:
     return {"ok": True, "query": q, "route": route, "stops": stops}
 
 
+def _plan_route(ctx: dict, origin=None, destination=None, origin_lat=None, origin_lon=None, limit=5, **_) -> dict:
+    return plan_route(
+        origin=(str(origin).strip() if origin else None),
+        destination=(str(destination).strip() if destination else None),
+        origin_lat=origin_lat,
+        origin_lon=origin_lon,
+        limit=max(1, min(8, int(limit or 5))),
+    )
+
+
 IMPLS = {
     "get_departures": _get_departures,
     "watch_trip": _watch_trip,
     "get_skytrain": _get_skytrain,
     "find_nearby_stops": _find_nearby_stops,
     "search_stops": _search_stops,
+    "plan_route": _plan_route,
 }
 
 

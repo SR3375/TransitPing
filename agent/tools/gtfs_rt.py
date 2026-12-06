@@ -748,6 +748,145 @@ def search_stops(query: str, route: Optional[str] = None, limit: int = 8) -> lis
     return results
 
 
+def _resolve_point(query: Optional[str], lat: Optional[float], lon: Optional[float]) -> Optional[tuple[float, float, str]]:
+    if lat is not None and lon is not None:
+        return float(lat), float(lon), query or f"{float(lat):.5f},{float(lon):.5f}"
+    q = (query or "").strip()
+    if not q:
+        return None
+    idx = load_index()
+    m_code = re.fullmatch(r"(?:stop\s*)?(\d{5})", q, re.I)
+    if m_code and m_code.group(1) in idx["stops"]:
+        info = idx["stops"][m_code.group(1)]
+        if len(info) >= 4:
+            return float(info[2]), float(info[3]), f"{m_code.group(1)} {info[1]}"
+    geo = geocode_metro_vancouver(q)
+    if geo:
+        return geo
+    # Fallback: match against known station/stop names
+    hits = search_stops(q, limit=1)
+    if hits and "lat" in hits[0] and "lon" in hits[0]:
+        return float(hits[0]["lat"]), float(hits[0]["lon"]), hits[0]["name"]
+    return None
+
+
+def _direction_penalty(stop_name: str, dlat: float, dlon: float) -> float:
+    """Penalize stops explicitly facing the opposite direction of travel."""
+    nlow = stop_name.lower()
+    pen = 0.0
+    if "unload only" in nlow:
+        pen += 5000.0
+    if abs(dlon) > 0.004:
+        if dlon < 0:  # heading West
+            if "eastbound" in nlow or nlow.startswith("eb "):
+                pen += 1200.0
+            elif "westbound" in nlow or nlow.startswith("wb "):
+                pen -= 150.0
+        else:  # heading East
+            if "westbound" in nlow or nlow.startswith("wb "):
+                pen += 1200.0
+            elif "eastbound" in nlow or nlow.startswith("eb "):
+                pen -= 150.0
+    if abs(dlat) > 0.004:
+        if dlat > 0:  # heading North
+            if "southbound" in nlow or nlow.startswith("sb "):
+                pen += 1200.0
+            elif "northbound" in nlow or nlow.startswith("nb "):
+                pen -= 150.0
+        else:  # heading South
+            if "northbound" in nlow or nlow.startswith("nb "):
+                pen += 1200.0
+            elif "southbound" in nlow or nlow.startswith("sb "):
+                pen -= 150.0
+    return pen
+
+
+def plan_route(
+    origin: Optional[str] = None,
+    destination: Optional[str] = None,
+    origin_lat: Optional[float] = None,
+    origin_lon: Optional[float] = None,
+    dest_lat: Optional[float] = None,
+    dest_lon: Optional[float] = None,
+    limit: int = 5,
+) -> dict:
+    """Find direct TransLink bus routes connecting an origin to a destination with direction-matched boarding stops."""
+    o_pt = _resolve_point(origin, origin_lat, origin_lon)
+    if not o_pt:
+        return {"ok": False, "message": f"Could not locate origin {origin!r} in Metro Vancouver."}
+    d_pt = _resolve_point(destination, dest_lat, dest_lon)
+    if not d_pt:
+        return {"ok": False, "message": f"Could not locate destination {destination!r} in Metro Vancouver."}
+
+    olat, olon, o_label = o_pt
+    dlat_p, dlon_p, d_label = d_pt
+    dlat = dlat_p - olat
+    dlon = dlon_p - olon
+
+    idx = load_index()
+    stop_routes = idx.get("stop_routes") or {}
+
+    origin_by_route: dict[str, list[tuple[float, float, str, str]]] = {}
+    dest_by_route: dict[str, list[tuple[float, str, str]]] = {}
+
+    for code, info in idx["stops"].items():
+        if len(info) < 4 or not code.isdigit() or len(code) != 5:
+            continue
+        rts = stop_routes.get(code)
+        if not rts:
+            continue
+        slat, slon = info[2], info[3]
+        name = info[1]
+        if abs(slat - olat) <= 0.01 and abs(slon - olon) <= 0.015:
+            od = _haversine_m(olat, olon, slat, slon)
+            if od <= 750:
+                pen = _direction_penalty(name, dlat, dlon)
+                for r in rts:
+                    origin_by_route.setdefault(r, []).append((od + pen, od, code, name))
+        if abs(slat - dlat_p) <= 0.015 and abs(slon - dlon_p) <= 0.022:
+            dd = _haversine_m(dlat_p, dlon_p, slat, slon)
+            if dd <= 1200:
+                for r in rts:
+                    dest_by_route.setdefault(r, []).append((dd, code, name))
+
+    shared = set(origin_by_route.keys()) & set(dest_by_route.keys())
+    options = []
+    for r in shared:
+        o_best = min(origin_by_route[r], key=lambda x: x[0])
+        d_best = min(dest_by_route[r], key=lambda x: x[0])
+        # Skip night-only routes if daytime alternatives exist via soft penalty
+        night_pen = 600.0 if r.startswith("N") else 0.0
+        rank_score = o_best[0] + 0.35 * d_best[0] + night_pen
+        options.append((
+            rank_score,
+            {
+                "route": r,
+                "boarding_stop": o_best[2],
+                "boarding_stop_name": o_best[3],
+                "walk_min": max(1, int(round(o_best[1] / 80.0))),
+                "distance_m": int(round(o_best[1])),
+                "alighting_stop": d_best[1],
+                "alighting_stop_name": d_best[2],
+                "dest_walk_min": max(1, int(round(d_best[0] / 80.0))),
+            },
+        ))
+
+    options.sort(key=lambda x: x[0])
+    top = [o for _, o in options[:max(1, min(limit, 8))]]
+    heading_ew = "west" if dlon < -0.004 else ("east" if dlon > 0.004 else "")
+    heading_ns = "north" if dlat > 0.004 else ("south" if dlat < -0.004 else "")
+    heading = "-".join(h for h in (heading_ns, heading_ew) if h) or "nearby"
+
+    return {
+        "ok": True,
+        "origin": o_label,
+        "destination": d_label,
+        "travel_direction": heading,
+        "direct_routes": top,
+        "nearest_origin_stops": find_nearby_stops(olat, olon, limit=4) if not top else [],
+    }
+
+
 if __name__ == "__main__":
     import sys
     if "--refresh-index" in sys.argv:
